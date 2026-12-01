@@ -2,7 +2,7 @@
 
 > **Application:** Web3 Decentralized E-Ticketing Platform (AuthenTix)  
 > **Current Phase:** Phase 2 — Backend API & Event Listener (`backend/`)  
-> **Last Updated:** 2026-11-17
+> **Last Updated:** 2026-12-01
 
 ---
 
@@ -10,7 +10,7 @@
 
 - **Open audit findings:** a whole-repo audit on 2026-11-16 found 8 must-fix and 11 smaller issues (AUDIT-08 fixed 2026-11-17). See **🔍 Audit Findings** below. Fix AUDIT-01 to AUDIT-07 next. BE-09 and BE-10 were merged first, so some audit file/line references may have shifted.
 - **Focus:** Phase 2 - Backend API (`backend/`) — **IN PROGRESS**
-- **Status:** TASK-BE-01 through TASK-BE-10 completed (Server Setup, Database Models, Authentication, IPFS Metadata Upload, Event Management API, Ticket Purchase & Relayer Minting, Ticket Resale API & User Ticket Lifecycle, Dynamic QR Verification Engine, Blockchain Event Listener & Recovery Engine, Rate Limiting & Security Hardening via `app.ts` middleware). 336 backend tests passing across 34 suites.
+- **Status:** TASK-BE-01 through TASK-BE-10 completed (Server Setup, Database Models, Authentication, IPFS Metadata Upload, Event Management API, Ticket Purchase & Relayer Minting, Ticket Resale API & User Ticket Lifecycle, Dynamic QR Verification Engine, Blockchain Event Listener & Recovery Engine, Rate Limiting & Security Hardening via `app.ts` middleware), plus TASK-BE-13 (Organizer Analytics, PR #17). 377 backend tests passing across 39 suites. Open API tasks from `TODO.md`: BE-11, BE-12, BE-14, BE-15.
 - **Next Focus:** TASK-FE-02 done; wire frontend pages to the backend API (replace `lib/mockData.ts`, send the JWT), then TASK-DO-01..03. Open backend items: audit fixes (AUDIT-01 to AUDIT-07), direct-transfer gap and mint race (see "Known Gaps" below).
 
 ---
@@ -50,8 +50,10 @@
   - **Bug found & fixed (listener):** `stop()` on the HTTP provider surfaced an unhandled "cancelled request (eth_newFilter)" from `destroy()`. It now calls `provider.removeAllListeners()`, waits 100ms, and wraps `destroy()` in try/catch.
   - **Test gotchas:** `provider.getBlockNumber()` is cached by ethers after `tx.wait()`; use raw `eth_blockNumber` for chain-head asserts. `POST /api/tickets/resell` returns 200 (not 201). Backend tests need a local `.env` (gitignored; copy values from `.env.example` with `JWT_SECRET` >= 32 chars) or env suites exit with "Missing or invalid environment variables".
 - [x] **TASK-FE-02: Thirdweb In-App Wallet Login:** `thirdweb` 5.122 in `frontend/`. Navbar's fake wallet and role-preview switcher replaced by `WalletButton` (Thirdweb `ConnectButton`, email + Google in-app wallet, Optimism Sepolia) plus a real role badge. `AuthProvider` (wraps `ThirdwebProvider` in `layout.tsx`, exposes `useAuth()`) reuses a stored JWT if it is unexpired and matches the connected address; otherwise it signs the backend login payload (`src/lib/auth/loginPayload.ts` mirrors `serializeLoginPayload` key order; `name` = email local part) and calls `POST /api/auth/login`. JWT lives in `localStorage['authentix.jwt']`; on any login error the token is cleared, the wallet disconnected and the backend message shown. Env: `NEXT_PUBLIC_THIRDWEB_CLIENT_ID`, `NEXT_PUBLIC_API_URL` (see `frontend/.env.example`); backend `AUTH_DOMAIN` must equal the frontend host (e.g. `localhost:3000`). Frontend unit tests: `npm test` (Node built-in runner with `--experimental-strip-types`; files in `src/lib/auth/` use relative `.ts` imports). Build gotcha: `ConnectButton` pulls `@coinbase/cdp-sdk`, whose optional `@x402/*` peers Turbopack cannot resolve — aliased to `src/lib/optionalPeerStub.js` in `next.config.ts` (Turbopack only). Pages still use mock data. Open follow-ups for API wiring: read the JWT via `useAuth().session?.token` (never `loadToken()` — a token can outlive a failed Thirdweb auto-connect); session expiry is only re-checked on wallet change (add a timer); in-app wallet login needs a secure context (`localhost` or HTTPS — a phone demo over `http://<LAN-IP>` fails); real sign-in (incl. Google `getUserEmail`) not yet verified with a live client ID.
+- [x] **TASK-BE-13: Organizer Analytics API (PR #17, branch `feature/be-13-organizer-analytics`):** `GET /api/organizer/analytics` (`authenticateJWT` + `authorizeRole('organizer','admin')`) in `backend/src/features/organizer/`. Returns `{ totals, events[], recentCheckIns[] }` for the caller's own events only (admins too, not platform-wide). Per event: `ticketsSold`, `remainingQuota`, `revenue`, `checkedIn`, `attendanceRate`; check-ins are the 10 newest `isUsed` tickets by `usedAt`, joined to their `redeem` Transaction `txHash` (`''` if not synced yet). Design calls: `ticketsSold` counts `Ticket` docs (not `totalCapacity - remainingQuota`, which can double-decrement) and `revenue = ticketsSold × ticketPrice` (expected primary revenue; not summed from mint Transactions, see gap below). Revenue is float ETH (`0.30000000000000004`), so format on the frontend. FE-07 organizer dashboard still uses its hard-coded `ORGANIZER_EVENTS`/`RECENT_CHECKINS`; wire it to this endpoint. Spec/plan in `docs/superpowers/`. 7 tests, suite 377/377.
 
 ### Known Gaps (found by E2E, NOT yet fixed)
+- **Listener zeroes mint prices:** `ticketMinted.handler.ts` upserts the mint `Transaction` by `txHash` with `price: 0`, overwriting the `event.ticketPrice` written by `purchaseTicketService`. Any revenue/history built from `Transaction.price` is wrong for mints (BE-13 avoids it; BE-12 history will hit it). Fix: don't set `price` in the upsert's update (use `$setOnInsert`).
 - **Direct wallet-to-wallet transfers are invisible to the listener:** `EventTicketNFT` emits `TicketTransferred` only on mint and `buyResoldTicket`; a plain ERC721 `transferFrom` emits only the standard `Transfer`, so MongoDB keeps the old `ownerWallet`. `/api/tickets/verify` is unaffected (it reads `ownerOf` on-chain). Fix options: listen to ERC721 `Transfer`, or override `_update` in the contract to emit `TicketTransferred`.
 - **Possible purchase/listener race:** both `purchaseTicketService` and the listener's mint handler decrement `remainingQuota`; the only guard is "ticket already exists with same `mintTxHash`". If the listener sees the mint before the API's `Ticket.create`, quota is decremented twice and the API's create can fail (surfacing as a failed mint). Not triggered in the E2E run (timing dependent). Prefer a single owner of the quota decrement.
 - **`LISTENER_CHECKPOINT_INTERVAL` is unused:** defined in env (documented as blocks) but the service hardcodes a 30s checkpoint throttle.
@@ -182,6 +184,8 @@ Whole-repo audit at commit `da46902`. Found by reading the code; nothing below i
 - [x] Implement Blockchain Event Listener & catch-up block sync engine.
 - [x] Implement Rate Limiting & Security Hardening.
 - [x] Local-chain end-to-end test suite (Hardhat).
+- [x] Organizer Analytics API (`GET /api/organizer/analytics`, TASK-BE-13).
+- [ ] TASK-BE-11 (event location), BE-12 (ticket history), BE-14 (admin monitoring), BE-15 (primary purchase payment).
 
 ---
 
