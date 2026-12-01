@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { ethers } from 'ethers';
 import { setupTestDb, teardownTestDb, clearTestDb } from '@/shared/models/__tests__/setup';
 import { Event } from '@/shared/models/event.model';
+import { User } from '@/shared/models/user.model';
 import { UploadFile } from '@/shared/utils/ipfs';
 import { blockchainService } from '@/shared/services/blockchain.service';
 import {
@@ -309,6 +310,55 @@ describe('events.service', () => {
       expect(event).toBeDefined();
       expect(event?.name).toBe('Single Event');
       expect(event?._id.toString()).toBe(created._id.toString());
+    });
+
+    it('returns payeeWallet of the organizer', async () => {
+      const organizer = await User.create({
+        walletAddress: '0xAbCdEf0000000000000000000000000000000001',
+        email: 'payee@test.com',
+        name: 'Payee Organizer',
+        role: 'organizer',
+      });
+      const created = await Event.create({
+        organizerId: organizer._id,
+        name: 'Paid Event',
+        description: 'Testing payee wallet',
+        eventDate: new Date(Date.now() + 86400000),
+        ticketPrice: 0.1,
+        maxResalePrice: 0.2,
+        saleDeadline: new Date(Date.now() + 43200000),
+        totalCapacity: 50,
+        remainingQuota: 50,
+        posterCID: 'QmPosterPaid',
+        metadataCID: 'QmMetaPaid',
+        status: 'active',
+      });
+
+      const event = await getEventByIdService(created._id.toString());
+      expect(event?.payeeWallet).toBe('0xabcdef0000000000000000000000000000000001');
+      expect(event?._id.toString()).toBe(created._id.toString());
+      expect(event?.name).toBe('Paid Event');
+    });
+
+    it('payeeWallet is null when organizer is missing', async () => {
+      const created = await Event.create({
+        organizerId: new mongoose.Types.ObjectId(),
+        name: 'Orphan Event',
+        description: 'Organizer user does not exist',
+        eventDate: new Date(Date.now() + 86400000),
+        ticketPrice: 0.1,
+        maxResalePrice: 0.2,
+        saleDeadline: new Date(Date.now() + 43200000),
+        totalCapacity: 50,
+        remainingQuota: 50,
+        posterCID: 'QmPosterOrphan',
+        metadataCID: 'QmMetaOrphan',
+        status: 'active',
+      });
+
+      const event = await getEventByIdService(created._id.toString());
+      expect(event).not.toBeNull();
+      expect(event?.payeeWallet).toBeNull();
     });
 
     it('returns null if event is not found', async () => {
