@@ -138,7 +138,7 @@ AuthenTix/
 - [ ] **TASK-BE-12: Ticket Ownership History API** *(supports TASK-FE-04 provenance view; not in PRD §9)*
   - `GET /api/tickets/:tokenId/history`: chronological `Transaction` rows for the token (`mint`, `transfer`, `resell`, `redeem`) with `txHash`, wallets, price, timestamp.
 
-- [ ] **TASK-BE-13: Organizer Analytics API** *(PRD §5 Organizer: "View event analytics"; no endpoint in §9)*
+- [x] **TASK-BE-13: Organizer Analytics API** *(PRD §5 Organizer: "View event analytics"; no endpoint in §9)*
   - `GET /api/organizer/analytics` (`organizer`/`admin` only): the caller's events with tickets sold, remaining quota, revenue, attendance rate, and recent check-ins (`redeem` transactions).
 
 - [ ] **TASK-BE-14: Admin Monitoring API** *(PRD §5 Admin: "Monitor transactions", "Resolve synchronization failures"; no endpoint in §9)*
