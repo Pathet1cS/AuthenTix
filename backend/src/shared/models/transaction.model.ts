@@ -59,6 +59,6 @@ const transactionSchema = new Schema<ITransaction>(
   { timestamps: true },
 );
 
-transactionSchema.index({ tokenId: 1 });
+transactionSchema.index({ tokenId: 1, status: 1, timestamp: 1 });
 
 export const Transaction = mongoose.model<ITransaction>('Transaction', transactionSchema);
