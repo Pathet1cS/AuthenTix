@@ -2,7 +2,7 @@
 
 > **Application:** Web3 Decentralized E-Ticketing Platform (AuthenTix)  
 > **Current Phase:** Phase 2 — Backend API & Event Listener (`backend/`)  
-> **Last Updated:** 2026-11-17
+> **Last Updated:** 2026-12-01
 
 ---
 
@@ -10,7 +10,7 @@
 
 - **Open audit findings:** a whole-repo audit on 2026-11-16 found 8 must-fix and 11 smaller issues (AUDIT-08 fixed 2026-11-17). See **🔍 Audit Findings** below. Fix AUDIT-01 to AUDIT-07 next. BE-09 and BE-10 were merged first, so some audit file/line references may have shifted.
 - **Focus:** Phase 2 - Backend API (`backend/`) — **IN PROGRESS**
-- **Status:** TASK-BE-01 through TASK-BE-10 completed (Server Setup, Database Models, Authentication, IPFS Metadata Upload, Event Management API, Ticket Purchase & Relayer Minting, Ticket Resale API & User Ticket Lifecycle, Dynamic QR Verification Engine, Blockchain Event Listener & Recovery Engine, Rate Limiting & Security Hardening via `app.ts` middleware). 336 backend tests passing across 34 suites.
+- **Status:** TASK-BE-01 through TASK-BE-10 completed (Server Setup, Database Models, Authentication, IPFS Metadata Upload, Event Management API, Ticket Purchase & Relayer Minting, Ticket Resale API & User Ticket Lifecycle, Dynamic QR Verification Engine, Blockchain Event Listener & Recovery Engine, Rate Limiting & Security Hardening via `app.ts` middleware), plus TASK-BE-14 (Admin Monitoring, branch `feature/be-14-admin-monitoring`). 388 backend tests passing across 39 suites; E2E 6/6.
 - **Next Focus:** TASK-FE-02 done; wire frontend pages to the backend API (replace `lib/mockData.ts`, send the JWT), then TASK-DO-01..03. Open backend items: audit fixes (AUDIT-01 to AUDIT-07), direct-transfer gap and mint race (see "Known Gaps" below).
 
 ---
@@ -50,6 +50,8 @@
   - **Bug found & fixed (listener):** `stop()` on the HTTP provider surfaced an unhandled "cancelled request (eth_newFilter)" from `destroy()`. It now calls `provider.removeAllListeners()`, waits 100ms, and wraps `destroy()` in try/catch.
   - **Test gotchas:** `provider.getBlockNumber()` is cached by ethers after `tx.wait()`; use raw `eth_blockNumber` for chain-head asserts. `POST /api/tickets/resell` returns 200 (not 201). Backend tests need a local `.env` (gitignored; copy values from `.env.example` with `JWT_SECRET` >= 32 chars) or env suites exit with "Missing or invalid environment variables".
 - [x] **TASK-FE-02: Thirdweb In-App Wallet Login:** `thirdweb` 5.122 in `frontend/`. Navbar's fake wallet and role-preview switcher replaced by `WalletButton` (Thirdweb `ConnectButton`, email + Google in-app wallet, Optimism Sepolia) plus a real role badge. `AuthProvider` (wraps `ThirdwebProvider` in `layout.tsx`, exposes `useAuth()`) reuses a stored JWT if it is unexpired and matches the connected address; otherwise it signs the backend login payload (`src/lib/auth/loginPayload.ts` mirrors `serializeLoginPayload` key order; `name` = email local part) and calls `POST /api/auth/login`. JWT lives in `localStorage['authentix.jwt']`; on any login error the token is cleared, the wallet disconnected and the backend message shown. Env: `NEXT_PUBLIC_THIRDWEB_CLIENT_ID`, `NEXT_PUBLIC_API_URL` (see `frontend/.env.example`); backend `AUTH_DOMAIN` must equal the frontend host (e.g. `localhost:3000`). Frontend unit tests: `npm test` (Node built-in runner with `--experimental-strip-types`; files in `src/lib/auth/` use relative `.ts` imports). Build gotcha: `ConnectButton` pulls `@coinbase/cdp-sdk`, whose optional `@x402/*` peers Turbopack cannot resolve — aliased to `src/lib/optionalPeerStub.js` in `next.config.ts` (Turbopack only). Pages still use mock data. Open follow-ups for API wiring: read the JWT via `useAuth().session?.token` (never `loadToken()` — a token can outlive a failed Thirdweb auto-connect); session expiry is only re-checked on wallet change (add a timer); in-app wallet login needs a secure context (`localhost` or HTTPS — a phone demo over `http://<LAN-IP>` fails); real sign-in (incl. Google `getUserEmail`) not yet verified with a live client ID.
+
+- [x] **TASK-BE-14: Admin Monitoring API (branch `feature/be-14-admin-monitoring`, cut from `master` before BE-13/PR #17 merged):** `backend/src/features/admin/`, all routes `authenticateJWT` + `authorizeRole('admin')`. `GET /api/admin/transactions?type=&status=&page=&limit=` (newest `timestamp` first, `{ transactions, pagination }`, `limit` max 100). `GET /api/admin/sync-status` returns `{ lastProcessedBlock, lastSyncedAt, chainHead, blocksBehind, resyncFromBlock }`; an RPC failure gives `chainHead`/`blocksBehind: null` instead of an error. `POST /api/admin/sync/resync { fromBlock }` returns 202 and stores `SyncState.resyncFromBlock` (clamped up to `CONTRACT_DEPLOYMENT_BLOCK`; last request wins). **Resync design (decided):** the API never touches the checkpoint, because the running listener's `$max` checkpoint write would undo a rewind. Instead `ListenerService` runs a 30s `tick()` (unref'd `setInterval`, cleared in `stop()`, re-entry guarded): it replays `resyncFromBlock..head` via the extracted `replayRange(from, to, saveCheckpoint=false)`, clears the request only if unchanged (a newer request survives), releases `lowestFailedBlock` if covered, then runs a regular `catchUpFromLastCheckpoint()`. That periodic catch-up keeps `lastProcessedBlock`/`updatedAt` current in quiet periods (so `blocksBehind` and `lastSyncedAt` are meaningful) and re-covers failed live events without a restart. A failed replay leaves the request in place for the next tick. Nothing happens if the listener process is down. Added `BlockchainService.getBlockNumber()`. Not done: manual re-mint/refund of `PENDING_MINT` (needs AUDIT-09's `eventId` + real tx hash first); `Transaction` has no `blockNumber`, so the dashboard's Block column has no data; FE admin dashboard still on mock data. Spec/plan in `docs/superpowers/`. 18 tests (14 API, 4 tick); suite 388/388.
 
 ### Known Gaps (found by E2E, NOT yet fixed)
 - **Direct wallet-to-wallet transfers are invisible to the listener:** `EventTicketNFT` emits `TicketTransferred` only on mint and `buyResoldTicket`; a plain ERC721 `transferFrom` emits only the standard `Transfer`, so MongoDB keeps the old `ownerWallet`. `/api/tickets/verify` is unaffected (it reads `ownerOf` on-chain). Fix options: listen to ERC721 `Transfer`, or override `_update` in the contract to emit `TicketTransferred`.
@@ -182,6 +184,7 @@ Whole-repo audit at commit `da46902`. Found by reading the code; nothing below i
 - [x] Implement Blockchain Event Listener & catch-up block sync engine.
 - [x] Implement Rate Limiting & Security Hardening.
 - [x] Local-chain end-to-end test suite (Hardhat).
+- [x] Admin Monitoring API (`/api/admin/*`, TASK-BE-14).
 
 ---
 
