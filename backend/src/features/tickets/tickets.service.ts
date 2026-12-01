@@ -130,17 +130,22 @@ export async function purchaseTicketService(
     );
 
     // Success persistence
-    await Ticket.create({
-      tokenId: mintResult.tokenId,
-      eventId: event._id,
-      ownerWallet: normalizedWallet,
-      tokenURI: event.metadataCID,
-      mintTxHash: mintResult.txHash,
-      lastTransferTxHash: '',
-      blockNumber: mintResult.blockNumber,
-      isUsed: false,
-      usedAt: null,
-    });
+    try {
+      await Ticket.create({
+        tokenId: mintResult.tokenId,
+        eventId: event._id,
+        ownerWallet: normalizedWallet,
+        tokenURI: event.metadataCID,
+        mintTxHash: mintResult.txHash,
+        lastTransferTxHash: '',
+        blockNumber: mintResult.blockNumber,
+        isUsed: false,
+        usedAt: null,
+      });
+    } catch (error) {
+      // The event listener already indexed this ticket from the same mint.
+      if (!isDuplicateKeyError(error)) throw error;
+    }
 
     if (paymentHash) {
       try {

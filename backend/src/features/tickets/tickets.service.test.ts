@@ -318,6 +318,26 @@ describe('Ticket Purchase Service', () => {
       expect(rows[0].price).toBe(0.05);
       expect(await Transaction.countDocuments({ txHash: /^pending_mint_/ })).toBe(0);
     });
+
+    it('listener-first ticket row', async () => {
+      const event = await createTestEvent();
+      await Ticket.create({
+        tokenId: '101',
+        eventId: event._id,
+        ownerWallet: buyerWallet,
+        tokenURI: event.metadataCID,
+        mintTxHash: '0xmintSuccessHash',
+        blockNumber: 12345,
+      });
+      (withRetry as jest.Mock).mockResolvedValue(mintOk);
+
+      const result = await purchaseTicketService(buyerWallet, event._id.toString(), PAY);
+
+      expect(result.tokenId).toBe('101');
+      const row = await Transaction.findOne({ paymentTxHash: PAY });
+      expect(row).toMatchObject({ txHash: '0xmintSuccessHash', status: 'SUCCESS' });
+      expect(await Transaction.countDocuments({ status: 'PENDING_MINT' })).toBe(0);
+    });
   });
 
   describe('getMyTicketsService', () => {
