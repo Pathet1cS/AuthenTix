@@ -28,6 +28,10 @@ export const resaleMarketplaceQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(50).optional().default(20),
 });
 
+export const ticketHistoryParamsSchema = z.object({
+  tokenId: z.string().trim().min(1, 'Token ID is required'),
+});
+
 // FR-07 QR payload: expiresAt is a Unix-seconds number, unlike the login
 // payload's ISO-string expiresAt.
 export const verifyTicketSchema = z

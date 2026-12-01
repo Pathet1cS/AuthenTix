@@ -135,7 +135,7 @@ AuthenTix/
   - Return it from `GET /api/events` and `GET /api/events/:id`.
   - Not in PRD (UI-only, decide before wiring): `category`, organizer display name, USD price.
 
-- [ ] **TASK-BE-12: Ticket Ownership History API** *(supports TASK-FE-04 provenance view; not in PRD §9)*
+- [x] **TASK-BE-12: Ticket Ownership History API** *(supports TASK-FE-04 provenance view; not in PRD §9)*
   - `GET /api/tickets/:tokenId/history`: chronological `Transaction` rows for the token (`mint`, `transfer`, `resell`, `redeem`) with `txHash`, wallets, price, timestamp.
 
 - [ ] **TASK-BE-13: Organizer Analytics API** *(PRD §5 Organizer: "View event analytics"; no endpoint in §9)*
