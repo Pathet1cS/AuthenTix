@@ -4,6 +4,7 @@ export interface IEvent extends Document {
   organizerId: Types.ObjectId;
   name: string;
   description: string;
+  location: string;
   eventDate: Date;
   ticketPrice: number;
   maxResalePrice: number;
@@ -34,6 +35,11 @@ const eventSchema = new Schema<IEvent>(
     description: {
       type: String,
       required: true,
+    },
+    location: {
+      type: String,
+      required: true,
+      trim: true,
     },
     eventDate: {
       type: Date,

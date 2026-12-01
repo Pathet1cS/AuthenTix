@@ -10,6 +10,11 @@ export const createEventBodySchema = z
       .string()
       .min(10, 'Description must be at least 10 characters')
       .max(2000, 'Description max 2000 chars'),
+    location: z
+      .string()
+      .trim()
+      .min(2, 'Location must be at least 2 characters')
+      .max(200, 'Location must be under 200 characters'),
     eventDate: z
       .string()
       .datetime()

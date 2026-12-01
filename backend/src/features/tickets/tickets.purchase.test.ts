@@ -71,6 +71,7 @@ describe('POST /api/tickets/purchase Integration', () => {
       organizerId: new mongoose.Types.ObjectId(),
       name: 'Festival 2026',
       description: 'Electric vibes',
+      location: 'Jakarta',
       eventDate: new Date(Date.now() + 86400000),
       ticketPrice: 0.1,
       maxResalePrice: 0.2,

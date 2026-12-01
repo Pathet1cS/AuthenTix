@@ -67,6 +67,7 @@ describe('Ticket Purchase Service', () => {
       organizerId: new mongoose.Types.ObjectId(),
       name: 'Test Concert',
       description: 'A great concert',
+      location: 'Jakarta',
       eventDate: new Date(Date.now() + 86400000),
       ticketPrice: 0.05,
       maxResalePrice: 0.1,

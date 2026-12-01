@@ -10,6 +10,7 @@ describe('events.schema', () => {
       const valid = {
         name: 'Web3 Hackathon 2026',
         description: 'Join us for a 48-hour builder festival on Optimism.',
+        location: '  Cyber Dome Stadium, Jakarta  ',
         eventDate: new Date(Date.now() + 86400000).toISOString(),
         saleDeadline: new Date(Date.now() + 43200000).toISOString(),
         ticketPrice: 0.05,
@@ -19,12 +20,34 @@ describe('events.schema', () => {
       };
       const result = createEventBodySchema.safeParse(valid);
       expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.location).toBe('Cyber Dome Stadium, Jakarta');
+      }
+    });
+
+    it('fails when location is missing, blank, or too long', () => {
+      const base = {
+        name: 'Web3 Hackathon 2026',
+        description: 'Join us for a 48-hour builder festival on Optimism.',
+        eventDate: new Date(Date.now() + 86400000).toISOString(),
+        saleDeadline: new Date(Date.now() + 43200000).toISOString(),
+        ticketPrice: 0.05,
+        maxResalePrice: 0.1,
+        totalCapacity: 500,
+        posterCID: 'QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco',
+      };
+
+      expect(createEventBodySchema.safeParse(base).success).toBe(false);
+      expect(createEventBodySchema.safeParse({ ...base, location: '   ' }).success).toBe(false);
+      expect(createEventBodySchema.safeParse({ ...base, location: 'A' }).success).toBe(false);
+      expect(createEventBodySchema.safeParse({ ...base, location: 'x'.repeat(201) }).success).toBe(false);
     });
 
     it('fails when maxResalePrice is less than ticketPrice', () => {
       const invalid = {
         name: 'Web3 Hackathon 2026',
         description: 'Join us for a 48-hour builder festival on Optimism.',
+        location: 'Jakarta',
         eventDate: new Date(Date.now() + 86400000).toISOString(),
         saleDeadline: new Date(Date.now() + 43200000).toISOString(),
         ticketPrice: 0.1,
@@ -40,6 +63,7 @@ describe('events.schema', () => {
       const invalid = {
         name: 'Web3 Hackathon 2026',
         description: 'Join us for a 48-hour builder festival on Optimism.',
+        location: 'Jakarta',
         eventDate: new Date(Date.now() + 43200000).toISOString(),
         saleDeadline: new Date(Date.now() + 86400000).toISOString(),
         ticketPrice: 0.05,

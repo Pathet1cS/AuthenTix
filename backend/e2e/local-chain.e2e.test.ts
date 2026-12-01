@@ -107,6 +107,7 @@ describe('local chain end-to-end', () => {
     const res = await request(app).post('/api/events').set(auth('organizer')).send({
       name: 'E2E Concert',
       description: 'End to end local chain concert',
+      location: 'Local Test Venue',
       eventDate: new Date(Date.now() + 10 * day).toISOString(),
       saleDeadline: new Date(Date.now() + 5 * day).toISOString(),
       ticketPrice: 0.01,

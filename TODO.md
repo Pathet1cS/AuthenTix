@@ -130,7 +130,7 @@ AuthenTix/
   - Implement rate limiting middleware (100 requests per minute per IP/user).
   - Implement CORS, Helmet, and input validation for all endpoints.
 
-- [ ] **TASK-BE-11: Event Location Field** *(PRD FR-02: "Location")*
+- [x] **TASK-BE-11: Event Location Field** *(PRD FR-02: "Location")*
   - Add `location` to the `Event` model, `createEventBodySchema`, and the ERC-721 metadata attributes.
   - Return it from `GET /api/events` and `GET /api/events/:id`.
   - Not in PRD (UI-only, decide before wiring): `category`, organizer display name, USD price.
