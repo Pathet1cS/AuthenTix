@@ -89,6 +89,7 @@ describe('Tickets Resale & Management Integration Tests', () => {
       organizerId: new mongoose.Types.ObjectId(),
       name: 'Resale Fest 2026',
       description: 'An awesome music festival',
+      location: 'Jakarta',
       eventDate: new Date(Date.now() + 86400000),
       ticketPrice: 0.05,
       maxResalePrice: 0.08,

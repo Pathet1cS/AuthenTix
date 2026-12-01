@@ -59,6 +59,7 @@ describe('events.controller', () => {
         body: {
           name: 'Test Fest',
           description: 'Description test',
+          location: 'Jakarta',
           eventDate: new Date(Date.now() + 86400000).toISOString(),
           saleDeadline: new Date(Date.now() + 43200000).toISOString(),
           ticketPrice: 0.1,
@@ -84,6 +85,7 @@ describe('events.controller', () => {
       const mockEvent = {
         _id: '507f1f77bcf86cd799439011',
         name: 'Test Fest',
+        location: 'Jakarta',
         onChainEventId: 1,
         onChainTxHash: '0xmockCreateEventTx',
       };
@@ -93,6 +95,7 @@ describe('events.controller', () => {
         body: {
           name: 'Test Fest',
           description: 'Description test',
+          location: 'Jakarta',
           eventDate: new Date(Date.now() + 86400000).toISOString(),
           saleDeadline: new Date(Date.now() + 43200000).toISOString(),
           ticketPrice: 0.1,

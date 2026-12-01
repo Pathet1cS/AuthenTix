@@ -11,6 +11,7 @@ export interface CreateEventServiceParams {
   organizerId: string;
   name: string;
   description: string;
+  location: string;
   eventDate: Date;
   saleDeadline: Date;
   ticketPrice: number;
@@ -28,6 +29,7 @@ export async function createEventService(params: CreateEventServiceParams): Prom
     const assets = await uploadEventAssets(params.posterFile, {
       name: params.name,
       description: params.description,
+      location: params.location,
       eventDate: params.eventDate,
       saleDeadline: params.saleDeadline,
       ticketPrice: params.ticketPrice,
@@ -40,6 +42,7 @@ export async function createEventService(params: CreateEventServiceParams): Prom
     const metadata = buildEventMetadata({
       name: params.name,
       description: params.description,
+      location: params.location,
       posterCID,
       eventDate: params.eventDate,
       saleDeadline: params.saleDeadline,
@@ -56,6 +59,7 @@ export async function createEventService(params: CreateEventServiceParams): Prom
     organizerId: new mongoose.Types.ObjectId(params.organizerId),
     name: params.name,
     description: params.description,
+    location: params.location,
     eventDate: params.eventDate,
     ticketPrice: params.ticketPrice,
     maxResalePrice: params.maxResalePrice,
@@ -121,7 +125,7 @@ export async function getEventsService(query: GetEventsServiceQuery): Promise<Pa
 
   if (query.search) {
     const regex = new RegExp(query.search, 'i');
-    filter.$or = [{ name: regex }, { description: regex }];
+    filter.$or = [{ name: regex }, { description: regex }, { location: regex }];
   }
 
   const page = query.page ?? 1;
