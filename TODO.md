@@ -146,7 +146,7 @@ AuthenTix/
   - `GET /api/admin/sync-status`: listener `SyncState` (`lastProcessedBlock`, last update) vs. current chain head.
   - Resync: the listener is a separate process, so "manual resync" means rewinding `SyncState.lastProcessedBlock` and restarting the listener. Decide the mechanism before building.
 
-- [ ] **TASK-BE-15: Primary Purchase Payment** *(PRD FR-04 step 2: "Payment succeeds" before mint)*
+- [x] **TASK-BE-15: Primary Purchase Payment** *(PRD FR-04 step 2: "Payment succeeds" before mint)*
   - Problem: `POST /api/tickets/purchase` mints without taking any payment; `ticketPrice` is only recorded.
   - **Approach (decided): buyer pays ETH directly, backend verifies the tx, then relayer mints.** No contract change. Mirrors the resale tx-hash verification pattern.
   - Payee: the event organizer's wallet (`User.walletAddress` of `event.organizerId`).

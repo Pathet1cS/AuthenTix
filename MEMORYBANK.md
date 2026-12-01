@@ -2,7 +2,7 @@
 
 > **Application:** Web3 Decentralized E-Ticketing Platform (AuthenTix)  
 > **Current Phase:** Phase 2 — Backend API & Event Listener (`backend/`)  
-> **Last Updated:** 2026-11-17
+> **Last Updated:** 2026-12-01
 
 ---
 
@@ -10,8 +10,8 @@
 
 - **Open audit findings:** a whole-repo audit on 2026-11-16 found 8 must-fix and 11 smaller issues (AUDIT-08 fixed 2026-11-17). See **🔍 Audit Findings** below. Fix AUDIT-01 to AUDIT-07 next. BE-09 and BE-10 were merged first, so some audit file/line references may have shifted.
 - **Focus:** Phase 2 - Backend API (`backend/`) — **IN PROGRESS**
-- **Status:** TASK-BE-01 through TASK-BE-10 completed (Server Setup, Database Models, Authentication, IPFS Metadata Upload, Event Management API, Ticket Purchase & Relayer Minting, Ticket Resale API & User Ticket Lifecycle, Dynamic QR Verification Engine, Blockchain Event Listener & Recovery Engine, Rate Limiting & Security Hardening via `app.ts` middleware). 336 backend tests passing across 34 suites.
-- **Next Focus:** TASK-FE-02 done; wire frontend pages to the backend API (replace `lib/mockData.ts`, send the JWT), then TASK-DO-01..03. Open backend items: audit fixes (AUDIT-01 to AUDIT-07), direct-transfer gap and mint race (see "Known Gaps" below).
+- **Status:** TASK-BE-01 through TASK-BE-10 completed (Server Setup, Database Models, Authentication, IPFS Metadata Upload, Event Management API, Ticket Purchase & Relayer Minting, Ticket Resale API & User Ticket Lifecycle, Dynamic QR Verification Engine, Blockchain Event Listener & Recovery Engine, Rate Limiting & Security Hardening via `app.ts` middleware) and TASK-BE-15 (Primary Purchase Payment). 392 backend tests passing across 38 suites; local-chain E2E 6/6.
+- **Next Focus:** TASK-FE-02 done; wire frontend pages to the backend API (replace `lib/mockData.ts`, send the JWT; the purchase modal must pay `payeeWallet` first, see TASK-BE-15 gaps), then TASK-DO-01..03. Open backend items: audit fixes (AUDIT-01 to AUDIT-07), direct-transfer gap and mint race (see "Known Gaps" below).
 
 ---
 
@@ -50,10 +50,17 @@
   - **Bug found & fixed (listener):** `stop()` on the HTTP provider surfaced an unhandled "cancelled request (eth_newFilter)" from `destroy()`. It now calls `provider.removeAllListeners()`, waits 100ms, and wraps `destroy()` in try/catch.
   - **Test gotchas:** `provider.getBlockNumber()` is cached by ethers after `tx.wait()`; use raw `eth_blockNumber` for chain-head asserts. `POST /api/tickets/resell` returns 200 (not 201). Backend tests need a local `.env` (gitignored; copy values from `.env.example` with `JWT_SECRET` >= 32 chars) or env suites exit with "Missing or invalid environment variables".
 - [x] **TASK-FE-02: Thirdweb In-App Wallet Login:** `thirdweb` 5.122 in `frontend/`. Navbar's fake wallet and role-preview switcher replaced by `WalletButton` (Thirdweb `ConnectButton`, email + Google in-app wallet, Optimism Sepolia) plus a real role badge. `AuthProvider` (wraps `ThirdwebProvider` in `layout.tsx`, exposes `useAuth()`) reuses a stored JWT if it is unexpired and matches the connected address; otherwise it signs the backend login payload (`src/lib/auth/loginPayload.ts` mirrors `serializeLoginPayload` key order; `name` = email local part) and calls `POST /api/auth/login`. JWT lives in `localStorage['authentix.jwt']`; on any login error the token is cleared, the wallet disconnected and the backend message shown. Env: `NEXT_PUBLIC_THIRDWEB_CLIENT_ID`, `NEXT_PUBLIC_API_URL` (see `frontend/.env.example`); backend `AUTH_DOMAIN` must equal the frontend host (e.g. `localhost:3000`). Frontend unit tests: `npm test` (Node built-in runner with `--experimental-strip-types`; files in `src/lib/auth/` use relative `.ts` imports). Build gotcha: `ConnectButton` pulls `@coinbase/cdp-sdk`, whose optional `@x402/*` peers Turbopack cannot resolve — aliased to `src/lib/optionalPeerStub.js` in `next.config.ts` (Turbopack only). Pages still use mock data. Open follow-ups for API wiring: read the JWT via `useAuth().session?.token` (never `loadToken()` — a token can outlive a failed Thirdweb auto-connect); session expiry is only re-checked on wallet change (add a timer); in-app wallet login needs a secure context (`localhost` or HTTPS — a phone demo over `http://<LAN-IP>` fails); real sign-in (incl. Google `getUserEmail`) not yet verified with a live client ID.
+- [x] **TASK-BE-15: Primary Purchase Payment (branch `feature/be-15-primary-purchase-payment`, cut from `master`):** design `docs/superpowers/specs/2026-12-01-task-be-15-primary-purchase-payment-design.md`, plan in `docs/superpowers/plans/`. Buyer pays ETH straight to the organizer, backend verifies, relayer mints; no contract change, backend only.
+  - `POST /api/tickets/purchase { eventId, paymentTxHash? }`: hash (`0x` + 64 hex, lowercased) required for paid events (400), ignored for free ones (free flow unchanged). Payee = organizer `User.walletAddress`; `GET /api/events/:id` now returns it as `payeeWallet` (lowercase or null).
+  - New `BlockchainService.verifyPaymentOnChain({ txHash, fromWallet, toWallet, minValueWei })`: mined, `status === 1`, `from` = JWT wallet, `to` = payee, `value >= parseEther(ticketPrice)`; any mismatch 400.
+  - Replay guard: right after verification the purchase's `Transaction` row is inserted as a claim (`txHash: pending_mint_<hash>`, `status: PENDING_MINT`, new unique sparse `paymentTxHash`) before quota/mint; reuse → 409. Any rejection after the claim (sold out, inactive, deadline, mint failure) keeps the row `PENDING_MINT` and logs `[ADMIN_ALERT_PAID_NOT_MINTED]`. Success updates the claim row to `SUCCESS` with the mint hash and `tokenId`.
+  - Listener-first races: a duplicate `Ticket` after mint counts as success; a duplicate mint `Transaction` deletes the listener's row (no `paymentTxHash`) and retries the claim update, so the payment hash is never left unheld.
+  - E2E purchase test now pays the organizer first and checks a replayed hash → 409. 392 backend tests across 38 suites (370/38 at the 2026-11-17 full pass), `tsc --noEmit` clean, E2E 6/6.
 
 ### Known Gaps (found by E2E, NOT yet fixed)
 - **Direct wallet-to-wallet transfers are invisible to the listener:** `EventTicketNFT` emits `TicketTransferred` only on mint and `buyResoldTicket`; a plain ERC721 `transferFrom` emits only the standard `Transfer`, so MongoDB keeps the old `ownerWallet`. `/api/tickets/verify` is unaffected (it reads `ownerOf` on-chain). Fix options: listen to ERC721 `Transfer`, or override `_update` in the contract to emit `TicketTransferred`.
 - **Possible purchase/listener race:** both `purchaseTicketService` and the listener's mint handler decrement `remainingQuota`; the only guard is "ticket already exists with same `mintTxHash`". If the listener sees the mint before the API's `Ticket.create`, quota is decremented twice and the API's create can fail (surfacing as a failed mint). Not triggered in the E2E run (timing dependent). Prefer a single owner of the quota decrement.
+- **TASK-BE-15 open items:** (1) the listener's mint upsert resets the paid mint `Transaction.price` to 0; (2) a listener re-upsert in the instant between the fallback's delete and retry can give a false 500 / `PAID_NOT_MINTED` alert (no double spend); (3) payment is accepted at 1 confirmation (any mined status-1 receipt); (4) frontend payment step not built: the purchase modal must send `ticketPrice` ETH to `payeeWallet`, then call purchase with `paymentTxHash`; (5) paid `PENDING_MINT` rows are listed by the admin API only once TASK-BE-14 merges; refund/re-mint is manual.
 - **`LISTENER_CHECKPOINT_INTERVAL` is unused:** defined in env (documented as blocks) but the service hardcodes a 30s checkpoint throttle.
 - **Not covered:** WebSocket provider path, reorg handling, live Optimism Sepolia RPC. Mint handler is non-atomic (a crash between ticket upsert and quota decrement skips the decrement on retry).
 
@@ -71,7 +78,7 @@ Whole-repo audit at commit `da46902`. Found by reading the code; nothing below i
 
 ### Must fix
 
-- [ ] **AUDIT-01 — Tickets are free and unlimited.** `backend/src/features/tickets/tickets.service.ts` `purchaseTicketService` (L16-58).
+- [ ] **AUDIT-01 — Tickets are free and unlimited.** PARTLY DONE 2026-12-01: payment is now required and verified (TASK-BE-15); the per-wallet limit is still open. `backend/src/features/tickets/tickets.service.ts` `purchaseTicketService` (L16-58).
   - Problem: no payment step (PRD FR-04 step 2 "Payment succeeds") and no limit per wallet. A logged-in user can loop `POST /api/tickets/purchase`, take every seat for free and burn relayer gas.
   - Fix: before the quota decrement, count `Ticket` rows for `{ eventId, ownerWallet }` and reject above a small limit with 400. Real payment is a product decision for the human owner: ask before building it. Until then, document that payment is simulated.
 
@@ -170,7 +177,7 @@ Whole-repo audit at commit `da46902`. Found by reading the code; nothing below i
 ## ⏳ What Needs to be Done Next
 
 ### **Phase 2: Backend API & Event Listener (`backend/`) — IN PROGRESS**
-- [ ] Fix audit findings AUDIT-01 to AUDIT-07 (AUDIT-08 done; see **🔍 Audit Findings** above).
+- [ ] Fix audit findings AUDIT-01 to AUDIT-07 (AUDIT-08 done, AUDIT-01 payment part done; see **🔍 Audit Findings** above).
 - [x] Initialize Express + TypeScript project & MongoDB Mongoose connection.
 - [x] Implement database models (`User`, `Event`, `Ticket`, `Transaction`, `SyncState`).
 - [x] Implement Thirdweb Embedded Wallet authentication & JWT middleware.
@@ -182,6 +189,7 @@ Whole-repo audit at commit `da46902`. Found by reading the code; nothing below i
 - [x] Implement Blockchain Event Listener & catch-up block sync engine.
 - [x] Implement Rate Limiting & Security Hardening.
 - [x] Local-chain end-to-end test suite (Hardhat).
+- [x] Primary purchase payment: verified on-chain ETH payment before mint (TASK-BE-15).
 
 ---
 

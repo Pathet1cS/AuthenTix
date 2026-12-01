@@ -128,9 +128,13 @@ describe('local chain end-to-end', () => {
     expect(listener).toBeDefined();
   });
 
-  it('purchase: relayer mints on-chain, DB and listener agree (no double quota decrement)', async () => {
-    const res = await request(app).post('/api/tickets/purchase').set(auth('buyer1')).send({ eventId });
+  it('purchase: buyer pays the organizer, relayer mints on-chain, DB and listener agree (no double quota decrement)', async () => {
+    const pay = await wallets.buyer1.sendTransaction({ to: wallets.organizer.address, value: ethers.parseEther('0.01') });
+    await pay.wait();
+    const res = await request(app).post('/api/tickets/purchase').set(auth('buyer1')).send({ eventId, paymentTxHash: pay.hash });
     expect(res.status).toBe(201);
+    const replay = await request(app).post('/api/tickets/purchase').set(auth('buyer1')).send({ eventId, paymentTxHash: pay.hash });
+    expect(replay.status).toBe(409);
     const { tokenId, txHash } = res.body.data;
     expect((await contract.ownerOf(tokenId)).toLowerCase()).toBe(wallets.buyer1.address.toLowerCase());
 
