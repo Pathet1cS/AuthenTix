@@ -148,19 +148,22 @@ export async function purchaseTicketService(
     }
 
     if (paymentHash) {
-      try {
-        await Transaction.updateOne(
+      const settleClaim = () =>
+        Transaction.updateOne(
           { paymentTxHash: paymentHash },
           { txHash: mintResult.txHash, tokenId: mintResult.tokenId, status: 'SUCCESS' },
         );
+      try {
+        await settleClaim();
       } catch (error) {
         if (!isDuplicateKeyError(error)) throw error;
-        // The event listener already indexed this mint; move the payment link onto its row.
-        await Transaction.deleteOne({ paymentTxHash: paymentHash });
-        await Transaction.updateOne(
-          { txHash: mintResult.txHash },
-          { paymentTxHash: paymentHash, price: event.ticketPrice },
-        );
+        // The event listener already indexed this mint. Drop its row, not the claim,
+        // so the payment link survives a crash between the two writes.
+        await Transaction.deleteOne({
+          txHash: mintResult.txHash,
+          paymentTxHash: { $exists: false },
+        });
+        await settleClaim();
       }
     } else {
       await Transaction.create({

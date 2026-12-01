@@ -314,8 +314,7 @@ describe('Ticket Purchase Service', () => {
 
       const rows = await Transaction.find({ txHash: '0xmintSuccessHash' });
       expect(rows).toHaveLength(1);
-      expect(rows[0].paymentTxHash).toBe(PAY);
-      expect(rows[0].price).toBe(0.05);
+      expect(rows[0]).toMatchObject({ paymentTxHash: PAY, status: 'SUCCESS', tokenId: '101', price: 0.05 });
       expect(await Transaction.countDocuments({ txHash: /^pending_mint_/ })).toBe(0);
     });
 
