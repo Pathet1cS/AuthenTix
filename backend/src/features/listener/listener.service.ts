@@ -8,6 +8,7 @@ import { handleTicketUsed } from './handlers/ticketUsed.handler';
 import { ParsedEventLog } from './listener.types';
 
 const KNOWN_EVENT_NAMES = ['TicketMinted', 'TicketTransferred', 'TicketUsed'] as const;
+const TICK_INTERVAL_MS = 30_000;
 
 /**
  * ListenerService orchestrates blockchain event synchronization:
@@ -20,6 +21,8 @@ export class ListenerService {
   private provider!: ethers.WebSocketProvider | ethers.JsonRpcProvider;
   private contract!: ethers.Contract;
   private isListening = false;
+  private tickTimer?: NodeJS.Timeout;
+  private ticking = false;
 
   async start(): Promise<void> {
     console.log('[Listener] Starting Event Listener Service...');
@@ -30,6 +33,9 @@ export class ListenerService {
     // Blocks mined while the first catch-up ran (or before subscribing) were
     // seen by neither path; replay that gap now (handlers are idempotent).
     await this.catchUpFromLastCheckpoint();
+
+    // unref: the tick alone must not keep the process (or a Jest run) alive.
+    this.tickTimer = setInterval(() => void this.tick(), TICK_INTERVAL_MS).unref();
 
     console.log('[Listener] Service is now running and listening for events.');
   }
@@ -79,6 +85,16 @@ export class ListenerService {
       return;
     }
 
+    await this.replayRange(firstBlock, toBlock, true);
+    console.log('[Listener] Catch-up complete.');
+  }
+
+  /**
+   * Processes every known event in [firstBlock, toBlock] in chronological
+   * order. With saveCheckpoint, advances SyncState after each batch; an admin
+   * resync replays already-checkpointed blocks and must not rewind it.
+   */
+  private async replayRange(firstBlock: number, toBlock: number, saveCheckpoint: boolean): Promise<void> {
     const batchSize = env.LISTENER_BATCH_SIZE;
 
     for (let start = firstBlock; start <= toBlock; start += batchSize) {
@@ -110,12 +126,40 @@ export class ListenerService {
       // processed successfully. If processEvent throws, this line is never
       // reached, so a restart will safely retry the same range (idempotent
       // handlers make this safe) rather than silently skipping failed events.
-      await SyncState.findOneAndUpdate({}, { lastProcessedBlock: end }, { upsert: true });
-
-      console.log(`[Listener] Checkpoint updated to block ${end}`);
+      if (saveCheckpoint) {
+        await SyncState.findOneAndUpdate({}, { lastProcessedBlock: end }, { upsert: true });
+        console.log(`[Listener] Checkpoint updated to block ${end}`);
+      }
     }
+  }
 
-    console.log('[Listener] Catch-up complete.');
+  /**
+   * Runs every TICK_INTERVAL_MS: executes a pending admin resync request
+   * (TASK-BE-14), then a regular catch-up. The catch-up keeps
+   * lastProcessedBlock (and updatedAt, the liveness signal) current even when
+   * no live events fire, and re-covers live events whose handler failed.
+   */
+  private async tick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try {
+      const request = (await SyncState.findOne({}))?.resyncFromBlock ?? null;
+      if (request !== null) {
+        const head = await this.provider.getBlockNumber();
+        console.log(`[Listener] Admin resync: replaying blocks ${request} to ${head}...`);
+        await this.replayRange(request, head, false);
+        // Conditional clear: a newer request made during the replay survives for the next tick.
+        await SyncState.updateOne({ resyncFromBlock: request }, { resyncFromBlock: null });
+        if (request <= this.lowestFailedBlock) this.lowestFailedBlock = Infinity;
+        console.log('[Listener] Admin resync complete.');
+      }
+      await this.catchUpFromLastCheckpoint();
+    } catch (error) {
+      // The request (if any) stays in SyncState and is retried next tick.
+      console.error('[Listener] Tick failed:', error);
+    } finally {
+      this.ticking = false;
+    }
   }
 
   private parseEventLog(log: ethers.EventLog): ParsedEventLog {
@@ -230,6 +274,8 @@ export class ListenerService {
 
   async stop(): Promise<void> {
     console.log('[Listener] Stopping listener service...');
+
+    clearInterval(this.tickTimer);
 
     if (this.contract) {
       await this.contract.removeAllListeners();
