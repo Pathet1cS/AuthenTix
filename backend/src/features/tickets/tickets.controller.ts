@@ -22,6 +22,10 @@ import { createError } from '@/shared/utils/appError';
 
 const purchaseSchema = z.object({
   eventId: z.string().regex(/^[0-9a-fA-F]{24}$/, 'Invalid event ID format'),
+  paymentTxHash: z
+    .string()
+    .regex(/^0x[a-fA-F0-9]{64}$/, 'Invalid payment transaction hash')
+    .optional(),
 });
 
 export async function purchaseTicketController(
@@ -39,7 +43,11 @@ export async function purchaseTicketController(
       throw createError('Authenticated buyer wallet required', 401);
     }
 
-    const result = await purchaseTicketService(req.user.walletAddress, parsed.data.eventId);
+    const result = await purchaseTicketService(
+      req.user.walletAddress,
+      parsed.data.eventId,
+      parsed.data.paymentTxHash,
+    );
 
     sendSuccess(res, result, 201);
   } catch (error) {

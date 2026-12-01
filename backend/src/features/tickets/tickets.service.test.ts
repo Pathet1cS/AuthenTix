@@ -13,6 +13,7 @@ import { VerifyTicketPayload } from './tickets.validation';
 import { Event } from '@/shared/models/event.model';
 import { Ticket } from '@/shared/models/ticket.model';
 import { Transaction } from '@/shared/models/transaction.model';
+import { User } from '@/shared/models/user.model';
 import { blockchainService, withRetry } from '@/shared/services/blockchain.service';
 import { consumeNonce } from '@/shared/services/nonce.service';
 import { verifyWalletSignature } from '@/shared/utils/signature';
@@ -21,6 +22,7 @@ import { ethers } from 'ethers';
 jest.mock('@/shared/services/blockchain.service', () => ({
   blockchainService: {
     mintTicketOnChain: jest.fn(),
+    verifyPaymentOnChain: jest.fn(),
     verifyListingCreatedOnChain: jest.fn(),
     verifyListingCancelledOnChain: jest.fn(),
     verifyListingSoldOnChain: jest.fn(),
@@ -41,6 +43,8 @@ jest.mock('@/shared/utils/signature', () => ({
 describe('Ticket Purchase Service', () => {
   let mongoServer: MongoMemoryServer;
   const buyerWallet = '0x1111111111111111111111111111111111111111';
+  const organizerWallet = '0x9999999999999999999999999999999999999999';
+  const PAY = '0x' + 'a'.repeat(64);
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
@@ -48,6 +52,7 @@ describe('Ticket Purchase Service', () => {
     await Event.init();
     await Ticket.init();
     await Transaction.init();
+    await User.init();
   });
 
   afterAll(async () => {
@@ -59,12 +64,21 @@ describe('Ticket Purchase Service', () => {
     await Event.deleteMany({});
     await Ticket.deleteMany({});
     await Transaction.deleteMany({});
+    await User.deleteMany({});
     jest.clearAllMocks();
   });
 
   async function createTestEvent(overrides = {}) {
+    const organizer =
+      (await User.findOne({ walletAddress: organizerWallet })) ??
+      (await User.create({
+        walletAddress: organizerWallet,
+        email: 'organizer@test.com',
+        name: 'Organizer',
+        role: 'organizer',
+      }));
     return Event.create({
-      organizerId: new mongoose.Types.ObjectId(),
+      organizerId: organizer._id,
       name: 'Test Concert',
       description: 'A great concert',
       eventDate: new Date(Date.now() + 86400000),
@@ -90,7 +104,7 @@ describe('Ticket Purchase Service', () => {
       blockNumber: 12345,
     });
 
-    const result = await purchaseTicketService(buyerWallet, event._id.toString());
+    const result = await purchaseTicketService(buyerWallet, event._id.toString(), PAY);
 
     expect(result.tokenId).toBe('101');
     expect(result.txHash).toBe('0xmintSuccessHash');
@@ -122,20 +136,21 @@ describe('Ticket Purchase Service', () => {
       blockNumber: 12346,
     });
 
-    await purchaseTicketService(buyerWallet, event._id.toString());
+    await purchaseTicketService(buyerWallet, event._id.toString(), PAY);
 
     const updatedEvent = await Event.findById(event._id);
     expect(updatedEvent?.remainingQuota).toBe(0);
     expect(updatedEvent?.status).toBe('soldout');
   });
 
+  // Free events: the pre-payment checks behave exactly as before.
   it('should reject purchase when event has remainingQuota = 0', async () => {
-    const event = await createTestEvent({ remainingQuota: 0, status: 'soldout' });
+    const event = await createTestEvent({ ticketPrice: 0, remainingQuota: 0, status: 'soldout' });
     await expect(purchaseTicketService(buyerWallet, event._id.toString())).rejects.toThrow('Event is sold out');
   });
 
   it('should reject purchase when sale deadline has passed', async () => {
-    const event = await createTestEvent({ saleDeadline: new Date(Date.now() - 1000) });
+    const event = await createTestEvent({ ticketPrice: 0, saleDeadline: new Date(Date.now() - 1000) });
     await expect(purchaseTicketService(buyerWallet, event._id.toString())).rejects.toThrow('Ticket sale deadline has passed');
   });
 
@@ -145,22 +160,164 @@ describe('Ticket Purchase Service', () => {
 
     (withRetry as jest.Mock).mockRejectedValue(new Error('RPC Provider unavailable'));
 
-    await expect(purchaseTicketService(buyerWallet, event._id.toString())).rejects.toThrow(
+    await expect(purchaseTicketService(buyerWallet, event._id.toString(), PAY)).rejects.toThrow(
       'Minting failed after retries. Transaction queued as PENDING_MINT for recovery.',
     );
 
     // Verify admin alert logged
     expect(consoleSpy).toHaveBeenCalledWith(
+      expect.stringContaining('[ADMIN_ALERT_PAID_NOT_MINTED]'),
+      expect.objectContaining({ paymentTxHash: PAY, reason: 'RPC Provider unavailable' }),
+    );
+
+    // The claim row is the only record and stays traceable to the payment
+    const pendingTxs = await Transaction.find({ status: 'PENDING_MINT' });
+    expect(pendingTxs).toHaveLength(1);
+    expect(pendingTxs[0].toWallet).toBe(buyerWallet.toLowerCase());
+    expect(pendingTxs[0].paymentTxHash).toBe(PAY);
+
+    consoleSpy.mockRestore();
+  });
+
+  it('free event mint failure still records a placeholder PENDING_MINT and MINT_FAILED alert', async () => {
+    const event = await createTestEvent({ ticketPrice: 0 });
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
+    (withRetry as jest.Mock).mockRejectedValue(new Error('RPC Provider unavailable'));
+
+    await expect(purchaseTicketService(buyerWallet, event._id.toString())).rejects.toThrow(
+      'Minting failed after retries. Transaction queued as PENDING_MINT for recovery.',
+    );
+
+    expect(consoleSpy).toHaveBeenCalledWith(
       expect.stringContaining('[ADMIN_ALERT_MINT_FAILED]'),
       expect.anything(),
     );
-
-    // Verify PENDING_MINT transaction created
     const pendingTx = await Transaction.findOne({ status: 'PENDING_MINT' });
-    expect(pendingTx).toBeTruthy();
-    expect(pendingTx?.toWallet).toBe(buyerWallet.toLowerCase());
+    expect(pendingTx?.txHash).toMatch(/^pending_mint_/);
+    expect(pendingTx?.paymentTxHash).toBeUndefined();
 
     consoleSpy.mockRestore();
+  });
+
+  describe('paid purchase payment', () => {
+    const mintOk = { tokenId: '101', txHash: '0xmintSuccessHash', blockNumber: 12345 };
+
+    it('requires a payment hash for a paid event', async () => {
+      const event = await createTestEvent();
+
+      await expect(purchaseTicketService(buyerWallet, event._id.toString())).rejects.toMatchObject({
+        message: 'Payment transaction hash is required for paid events',
+        statusCode: 400,
+      });
+      expect(withRetry).not.toHaveBeenCalled();
+    });
+
+    it('free event purchases without a payment hash', async () => {
+      const event = await createTestEvent({ ticketPrice: 0 });
+      (withRetry as jest.Mock).mockResolvedValue(mintOk);
+
+      const result = await purchaseTicketService(buyerWallet, event._id.toString());
+
+      expect(result.txHash).toBe('0xmintSuccessHash');
+      expect(blockchainService.verifyPaymentOnChain).not.toHaveBeenCalled();
+    });
+
+    it('verifies payment against organizer wallet and price', async () => {
+      const event = await createTestEvent();
+      (withRetry as jest.Mock).mockResolvedValue(mintOk);
+
+      await purchaseTicketService(buyerWallet, event._id.toString(), PAY);
+
+      expect(blockchainService.verifyPaymentOnChain).toHaveBeenCalledWith({
+        txHash: PAY,
+        fromWallet: buyerWallet,
+        toWallet: organizerWallet,
+        minValueWei: ethers.parseEther('0.05'),
+      });
+    });
+
+    it('success updates the claim row', async () => {
+      const event = await createTestEvent();
+      (withRetry as jest.Mock).mockResolvedValue(mintOk);
+
+      await purchaseTicketService(buyerWallet, event._id.toString(), PAY);
+
+      const txs = await Transaction.find({});
+      expect(txs).toHaveLength(1);
+      expect(txs[0]).toMatchObject({
+        txHash: '0xmintSuccessHash',
+        status: 'SUCCESS',
+        paymentTxHash: PAY,
+        tokenId: '101',
+      });
+    });
+
+    it('rejects a reused payment hash in different case', async () => {
+      const event = await createTestEvent();
+      (withRetry as jest.Mock).mockResolvedValue(mintOk);
+
+      await purchaseTicketService(buyerWallet, event._id.toString(), PAY);
+      await expect(
+        purchaseTicketService(buyerWallet, event._id.toString(), PAY.toUpperCase().replace('0X', '0x')),
+      ).rejects.toMatchObject({ message: 'Payment transaction already used', statusCode: 409 });
+
+      expect(withRetry).toHaveBeenCalledTimes(1);
+    });
+
+    it('pending payment leaves no claim', async () => {
+      const event = await createTestEvent({ remainingQuota: 5 });
+      (blockchainService.verifyPaymentOnChain as jest.Mock).mockRejectedValueOnce(
+        Object.assign(new Error('Payment transaction failed or was not mined on-chain'), { statusCode: 400 }),
+      );
+
+      await expect(purchaseTicketService(buyerWallet, event._id.toString(), PAY)).rejects.toMatchObject({
+        statusCode: 400,
+      });
+
+      expect(await Transaction.countDocuments()).toBe(0);
+      expect((await Event.findById(event._id))?.remainingQuota).toBe(5);
+    });
+
+    it('sold out after paying keeps PENDING_MINT', async () => {
+      const event = await createTestEvent({ remainingQuota: 0, status: 'soldout' });
+      const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
+
+      await expect(purchaseTicketService(buyerWallet, event._id.toString(), PAY)).rejects.toMatchObject({
+        message: 'Event is sold out',
+        statusCode: 400,
+      });
+
+      const row = await Transaction.findOne({ paymentTxHash: PAY });
+      expect(row?.status).toBe('PENDING_MINT');
+      expect(consoleSpy).toHaveBeenCalledWith(
+        expect.stringContaining('[ADMIN_ALERT_PAID_NOT_MINTED]'),
+        expect.objectContaining({ paymentTxHash: PAY, reason: 'Event is sold out' }),
+      );
+      consoleSpy.mockRestore();
+    });
+
+    it('listener-first mint row', async () => {
+      const event = await createTestEvent();
+      await Transaction.create({
+        txHash: '0xmintSuccessHash',
+        type: 'mint',
+        tokenId: '101',
+        fromWallet: ethers.ZeroAddress,
+        toWallet: buyerWallet,
+        price: 0,
+        timestamp: new Date(),
+        status: 'SUCCESS',
+      });
+      (withRetry as jest.Mock).mockResolvedValue(mintOk);
+
+      await purchaseTicketService(buyerWallet, event._id.toString(), PAY);
+
+      const rows = await Transaction.find({ txHash: '0xmintSuccessHash' });
+      expect(rows).toHaveLength(1);
+      expect(rows[0].paymentTxHash).toBe(PAY);
+      expect(rows[0].price).toBe(0.05);
+      expect(await Transaction.countDocuments({ txHash: /^pending_mint_/ })).toBe(0);
+    });
   });
 
   describe('getMyTicketsService', () => {

@@ -9,6 +9,7 @@ export interface ITransaction extends Document {
   price: number;
   timestamp: Date;
   status: 'SUCCESS' | 'PENDING_MINT' | 'FAILED';
+  paymentTxHash?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -54,6 +55,13 @@ const transactionSchema = new Schema<ITransaction>(
       enum: ['SUCCESS', 'PENDING_MINT', 'FAILED'],
       default: 'SUCCESS',
       required: true,
+    },
+    paymentTxHash: {
+      type: String,
+      unique: true,
+      sparse: true,
+      lowercase: true,
+      trim: true,
     },
   },
   { timestamps: true },
