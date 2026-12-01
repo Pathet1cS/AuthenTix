@@ -298,6 +298,34 @@ export class BlockchainService {
       blockNumber: receipt.blockNumber,
     };
   }
+
+  // All failures are 400: the txHash is buyer-supplied input.
+  async verifyPaymentOnChain(params: {
+    txHash: string;
+    fromWallet: string;
+    toWallet: string;
+    minValueWei: bigint;
+  }): Promise<void> {
+    const tx = await this.provider.getTransaction(params.txHash);
+    if (!tx) {
+      throw createError('Payment transaction not found on-chain', 400);
+    }
+
+    const receipt = await this.provider.getTransactionReceipt(params.txHash);
+    if (!receipt || receipt.status !== 1) {
+      throw createError('Payment transaction failed or was not mined on-chain', 400);
+    }
+
+    if (tx.from.toLowerCase() !== params.fromWallet.toLowerCase()) {
+      throw createError('Payment was not sent from the buyer wallet', 400);
+    }
+    if (tx.to?.toLowerCase() !== params.toWallet.toLowerCase()) {
+      throw createError('Payment was not sent to the event payee', 400);
+    }
+    if (tx.value < params.minValueWei) {
+      throw createError('Payment amount is less than the ticket price', 400);
+    }
+  }
 }
 
 export const blockchainService = new BlockchainService();
