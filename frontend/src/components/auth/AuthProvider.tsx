@@ -49,24 +49,21 @@ function AuthState({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     // No account: don't clear the stored token — auto-connect may still be resolving.
-    if (!account) {
-      setSession(null);
-      setStatus('signed-out');
-      return;
-    }
-
-    const stored = decodeSession(loadToken() ?? '');
-    if (isSessionValidFor(stored, account.address, Date.now())) {
-      setSession(stored);
-      setStatus('signed-in');
-      setError(null);
-      return;
-    }
+    // Signed-out state is derived below, not set here.
+    if (!account) return;
 
     let cancelled = false;
-    setStatus('signing-in');
-    setError(null);
     (async () => {
+      const stored = decodeSession(loadToken() ?? '');
+      if (isSessionValidFor(stored, account.address, Date.now())) {
+        setSession(stored);
+        setStatus('signed-in');
+        setError(null);
+        return;
+      }
+
+      setStatus('signing-in');
+      setError(null);
       try {
         const email = await getUserEmail({ client });
         if (!email) throw new Error('This wallet has no email; sign in with email or Google');
@@ -105,7 +102,14 @@ function AuthState({ children }: { children: React.ReactNode }) {
     if (wallet) disconnect(wallet);
   }, [wallet, disconnect]);
 
-  return (
-    <AuthContext.Provider value={{ session, status, error, logout }}>{children}</AuthContext.Provider>
-  );
+  // No wallet, or a session left over from a different address, means signed out.
+  const sameWallet = session?.walletAddress.toLowerCase() === account?.address.toLowerCase();
+  const value: AuthContextValue = {
+    session: account && sameWallet ? session : null,
+    status: account ? status : 'signed-out',
+    error,
+    logout,
+  };
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
