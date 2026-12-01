@@ -70,12 +70,12 @@ export async function purchaseTicketService(
   }
 
   // The claim row stays PENDING_MINT; this alert is what lets an admin refund or re-mint.
-  const alertPaidNotMinted = (reason: any) =>
+  const alertPaidNotMinted = (reason: unknown) =>
     console.error('[ADMIN_ALERT_PAID_NOT_MINTED] Buyer paid but no ticket was minted:', {
       buyerWallet: normalizedWallet,
       eventId: event._id.toString(),
       paymentTxHash: paymentHash,
-      reason: reason?.message || reason,
+      reason: reason instanceof Error ? reason.message : reason,
       timestamp: new Date().toISOString(),
     });
 
@@ -116,7 +116,8 @@ export async function purchaseTicketService(
     throw error;
   }
 
-  // Execute relayer mint with retry
+  // Execute relayer mint with retry. `minted` lets the catch tell "never minted" from "minted, DB write failed".
+  let minted: { tokenId: string; txHash: string } | undefined;
   try {
     const mintResult = await withRetry(
       () =>
@@ -128,6 +129,7 @@ export async function purchaseTicketService(
       3,
       500,
     );
+    minted = mintResult;
 
     // Success persistence
     try {
@@ -183,6 +185,26 @@ export async function purchaseTicketService(
       txHash: mintResult.txHash,
     };
   } catch (error: any) {
+    if (paymentHash && minted) {
+      // Ticket is on-chain; only the DB settle failed. Must not be refunded or re-minted.
+      console.error('[ADMIN_ALERT_PAID_MINTED_UNSETTLED] Ticket minted but payment claim not settled:', {
+        buyerWallet: normalizedWallet,
+        eventId: event._id.toString(),
+        paymentTxHash: paymentHash,
+        mintTxHash: minted.txHash,
+        tokenId: minted.tokenId,
+        reason: error?.message || error,
+        timestamp: new Date().toISOString(),
+      });
+      // Best effort: link the claim row (still PENDING_MINT) to the minted token.
+      await Transaction.updateOne({ paymentTxHash: paymentHash }, { tokenId: minted.tokenId }).catch(
+        () => undefined,
+      );
+      throw createError(
+        'Minting failed after retries. Transaction queued as PENDING_MINT for recovery.',
+        500,
+      );
+    }
     if (paymentHash) {
       // The claim row already records this purchase as PENDING_MINT.
       alertPaidNotMinted(error);

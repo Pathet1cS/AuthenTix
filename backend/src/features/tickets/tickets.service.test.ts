@@ -337,6 +337,33 @@ describe('Ticket Purchase Service', () => {
       expect(row).toMatchObject({ txHash: '0xmintSuccessHash', status: 'SUCCESS' });
       expect(await Transaction.countDocuments({ status: 'PENDING_MINT' })).toBe(0);
     });
+
+    it('minted but claim not settled alerts as minted-unsettled', async () => {
+      const event = await createTestEvent();
+      (withRetry as jest.Mock).mockResolvedValue(mintOk);
+      const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
+      const updateSpy = jest.spyOn(Transaction, 'updateOne').mockRejectedValueOnce(new Error('db down'));
+
+      try {
+        await expect(purchaseTicketService(buyerWallet, event._id.toString(), PAY)).rejects.toMatchObject({
+          statusCode: 500,
+        });
+
+        expect(consoleSpy).toHaveBeenCalledWith(
+          expect.stringContaining('[ADMIN_ALERT_PAID_MINTED_UNSETTLED]'),
+          expect.objectContaining({ paymentTxHash: PAY, mintTxHash: '0xmintSuccessHash', tokenId: '101' }),
+        );
+        expect(consoleSpy).not.toHaveBeenCalledWith(
+          expect.stringContaining('[ADMIN_ALERT_PAID_NOT_MINTED]'),
+          expect.anything(),
+        );
+        const row = await Transaction.findOne({ paymentTxHash: PAY });
+        expect(row).toMatchObject({ status: 'PENDING_MINT', tokenId: '101' });
+      } finally {
+        updateSpy.mockRestore();
+        consoleSpy.mockRestore();
+      }
+    });
   });
 
   describe('getMyTicketsService', () => {
