@@ -4,21 +4,17 @@ import React from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { QrCode, MapPin, Calendar, ExternalLink, Sparkles, Tag, ShieldCheck } from "lucide-react";
-import { TicketItem, MOCK_EVENTS } from "@/lib/mockData";
+import type { TicketView } from "@/lib/views";
+import { formatDateTime, formatEth } from "@/lib/format";
+import { Poster } from "@/components/ui/PageState";
 
 interface TicketCardProps {
-  ticket: TicketItem;
-  onShowQR: (ticket: TicketItem) => void;
+  ticket: TicketView;
+  onShowQR: (ticket: TicketView) => void;
 }
 
 export function TicketCard({ ticket, onShowQR }: TicketCardProps) {
-  // Find associated event poster if available
-  const matchingEvent = MOCK_EVENTS.find((e) => e.id === ticket.eventId);
-  const posterUrl =
-    matchingEvent?.posterUrl ||
-    "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?q=80&w=1200&auto=format&fit=crop";
-
-  const getStatusBadge = (status: TicketItem["status"]) => {
+  const getStatusBadge = (status: TicketView["status"]) => {
     switch (status) {
       case "ACTIVE":
         return (
@@ -31,7 +27,7 @@ export function TicketCard({ ticket, onShowQR }: TicketCardProps) {
         return (
           <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40 backdrop-blur-md shadow-sm">
             <Tag className="w-3 h-3" />
-            LISTED FOR RESALE ({ticket.resalePriceEth} ETH)
+            LISTED FOR RESALE ({formatEth(ticket.resalePriceEth)} ETH)
           </span>
         );
       case "USED":
@@ -45,8 +41,7 @@ export function TicketCard({ ticket, onShowQR }: TicketCardProps) {
     }
   };
 
-  // Clean raw token ID for URL routing (remove leading #)
-  const cleanId = ticket.tokenId.replace("#", "");
+  const cleanId = encodeURIComponent(ticket.tokenId);
 
   return (
     <motion.div
@@ -62,8 +57,8 @@ export function TicketCard({ ticket, onShowQR }: TicketCardProps) {
 
       {/* Card Header & Poster */}
       <div className="relative w-full h-48 overflow-hidden bg-gray-900">
-        <img
-          src={posterUrl}
+        <Poster
+          src={ticket.posterUrl}
           alt={ticket.eventTitle}
           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
         />
@@ -72,7 +67,7 @@ export function TicketCard({ ticket, onShowQR }: TicketCardProps) {
         {/* NFT Token ID Pill - Metallic Styled Badge */}
         <div className="absolute top-3 left-3 px-3 py-1 rounded-xl bg-black/80 backdrop-blur-md border border-emerald-500/30 text-emerald-400 text-xs font-mono font-bold flex items-center gap-1.5 shadow-lg">
           <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-          <span>NFT {ticket.tokenId}</span>
+          <span>NFT #{ticket.tokenId}</span>
         </div>
 
         {/* Status Badge */}
@@ -98,7 +93,7 @@ export function TicketCard({ ticket, onShowQR }: TicketCardProps) {
         <div className="space-y-2 text-xs text-gray-400 border-y border-gray-800/60 py-3">
           <div className="flex items-center gap-2">
             <Calendar className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
-            <span className="text-gray-300">{ticket.eventDate}</span>
+            <span className="text-gray-300">{formatDateTime(ticket.eventDate)}</span>
           </div>
           <div className="flex items-center gap-2 truncate">
             <MapPin className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
@@ -108,21 +103,13 @@ export function TicketCard({ ticket, onShowQR }: TicketCardProps) {
 
         {/* Action Buttons */}
         <div className="flex items-center gap-2 pt-1 mt-auto">
-          {ticket.status === "ACTIVE" ? (
+          {ticket.status === "ACTIVE" && (
             <button
               onClick={() => onShowQR(ticket)}
               className="flex-1 py-2.5 px-3 rounded-xl text-xs font-bold bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-black flex items-center justify-center gap-1.5 shadow-md shadow-emerald-500/20 transition-all duration-200 active:scale-[0.98]"
             >
               <QrCode className="w-4 h-4" />
               <span>Show Entry QR</span>
-            </button>
-          ) : (
-            <button
-              onClick={() => onShowQR(ticket)}
-              className="flex-1 py-2.5 px-3 rounded-xl text-xs font-semibold bg-gray-800/80 hover:bg-gray-800 text-gray-300 border border-gray-700/60 flex items-center justify-center gap-1.5 transition-colors"
-            >
-              <QrCode className="w-4 h-4 text-emerald-400" />
-              <span>Inspect QR</span>
             </button>
           )}
 

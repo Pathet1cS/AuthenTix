@@ -1,10 +1,14 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import { TicketCard } from "@/components/tickets/TicketCard";
 import { DynamicQRModal } from "@/components/tickets/DynamicQRModal";
-import { MOCK_TICKETS, TicketItem } from "@/lib/mockData";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { getAllMyTickets } from "@/lib/api/endpoints";
+import { toTicketView, type TicketView } from "@/lib/views";
+import { useApiData } from "@/lib/useApiData";
+import { ErrorState, LoadingState, SignInRequired } from "@/components/ui/PageState";
 import { Ticket, Sparkles, Filter, Search, ShieldCheck, CheckCircle2, RefreshCw } from "lucide-react";
 
 type FilterTab = "ALL" | "ACTIVE" | "RESALE" | "USED";
@@ -12,14 +16,23 @@ type FilterTab = "ALL" | "ACTIVE" | "RESALE" | "USED";
 export default function MyTicketsPage() {
   const [activeTab, setActiveTab] = useState<FilterTab>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [selectedTicket, setSelectedTicket] = useState<TicketItem | null>(null);
+  const [selectedTicket, setSelectedTicket] = useState<TicketView | null>(null);
   const [isQRModalOpen, setIsQRModalOpen] = useState<boolean>(false);
 
-  const activeCount = MOCK_TICKETS.filter((t) => t.status === "ACTIVE").length;
-  const resaleCount = MOCK_TICKETS.filter((t) => t.status === "RESALE").length;
-  const usedCount = MOCK_TICKETS.filter((t) => t.status === "USED").length;
+  const { session, status } = useAuth();
+  const token = session?.token;
+  const { data, error, loading, reload } = useApiData(
+    (signal) => getAllMyTickets(token, signal),
+    [token],
+    Boolean(token)
+  );
+  const MY_TICKETS = useMemo(() => (data ?? []).map(toTicketView), [data]);
 
-  const filteredTickets = MOCK_TICKETS.filter((ticket) => {
+  const activeCount = MY_TICKETS.filter((t) => t.status === "ACTIVE").length;
+  const resaleCount = MY_TICKETS.filter((t) => t.status === "RESALE").length;
+  const usedCount = MY_TICKETS.filter((t) => t.status === "USED").length;
+
+  const filteredTickets = MY_TICKETS.filter((ticket) => {
     // Filter by tab
     if (activeTab === "ACTIVE" && ticket.status !== "ACTIVE") return false;
     if (activeTab === "RESALE" && ticket.status !== "RESALE") return false;
@@ -30,14 +43,14 @@ export default function MyTicketsPage() {
       const q = searchQuery.toLowerCase();
       const matchTitle = ticket.eventTitle.toLowerCase().includes(q);
       const matchVenue = ticket.venue.toLowerCase().includes(q);
-      const matchToken = ticket.tokenId.toLowerCase().includes(q);
+      const matchToken = ticket.tokenId.toLowerCase().includes(q.replace(/^#/, ""));
       return matchTitle || matchVenue || matchToken;
     }
 
     return true;
   });
 
-  const handleShowQR = (ticket: TicketItem) => {
+  const handleShowQR = (ticket: TicketView) => {
     setSelectedTicket(ticket);
     setIsQRModalOpen(true);
   };
@@ -85,7 +98,7 @@ export default function MyTicketsPage() {
               </div>
               <div className="px-4 py-3 rounded-2xl bg-black/60 border border-gray-800 text-center min-w-[100px]">
                 <span className="text-2xl font-black text-gray-400 block leading-tight">
-                  {MOCK_TICKETS.length}
+                  {MY_TICKETS.length}
                 </span>
                 <span className="text-[11px] font-medium text-gray-400">
                   Total Passes
@@ -107,7 +120,7 @@ export default function MyTicketsPage() {
                   : "text-gray-400 hover:text-white hover:bg-gray-800/60"
               }`}
             >
-              All Passes ({MOCK_TICKETS.length})
+              All Passes ({MY_TICKETS.length})
             </button>
             <button
               onClick={() => setActiveTab("ACTIVE")}
@@ -155,7 +168,17 @@ export default function MyTicketsPage() {
         </div>
 
         {/* Gallery Grid */}
-        {filteredTickets.length > 0 ? (
+        {!session ? (
+          status === "signing-in" ? (
+            <LoadingState label="Signing in…" />
+          ) : (
+            <SignInRequired message="Sign in to see the NFT tickets in your wallet." />
+          )
+        ) : loading && !data ? (
+          <LoadingState label="Loading your tickets…" />
+        ) : error ? (
+          <ErrorState message={error} onRetry={reload} />
+        ) : filteredTickets.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {filteredTickets.map((ticket) => (
               <TicketCard
