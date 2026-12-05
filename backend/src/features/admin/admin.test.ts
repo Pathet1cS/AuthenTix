@@ -158,6 +158,17 @@ describe('Admin monitoring API (TASK-BE-14)', () => {
       expect((await SyncState.findOne({}))?.resyncFromBlock).toBe(1200);
     });
 
+    it('does not refresh the listener liveness timestamp', async () => {
+      const synced = await SyncState.create({ lastProcessedBlock: 1500 });
+      await request(app)
+        .post('/api/admin/sync/resync')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ fromBlock: 1200 });
+      const after = await SyncState.findOne({});
+      expect(after?.resyncFromBlock).toBe(1200);
+      expect(after?.updatedAt.getTime()).toBe(synced.updatedAt.getTime());
+    });
+
     it('clamps a block below the deployment block', async () => {
       const res = await request(app)
         .post('/api/admin/sync/resync')

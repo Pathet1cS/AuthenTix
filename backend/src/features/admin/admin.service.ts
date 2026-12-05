@@ -44,6 +44,7 @@ export async function getSyncStatusService() {
 export async function requestResyncService(fromBlock: number) {
   // Nothing exists before deployment; replaying from 0 would be tens of thousands of empty RPC batches.
   const resyncFromBlock = Math.max(fromBlock, env.CONTRACT_DEPLOYMENT_BLOCK);
-  await SyncState.findOneAndUpdate({}, { resyncFromBlock }, { upsert: true });
+  // timestamps: false — updatedAt is the listener liveness signal (lastSyncedAt); a request must not refresh it.
+  await SyncState.findOneAndUpdate({}, { resyncFromBlock }, { upsert: true, timestamps: false });
   return { resyncFromBlock };
 }
