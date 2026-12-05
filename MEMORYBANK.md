@@ -10,8 +10,8 @@
 
 - **Open audit findings:** a whole-repo audit on 2026-11-16 found 8 must-fix and 11 smaller issues (AUDIT-08 fixed 2026-11-17). See **🔍 Audit Findings** below. Fix AUDIT-01 to AUDIT-07 next. BE-09 and BE-10 were merged first, so some audit file/line references may have shifted.
 - **Focus:** Phase 2 - Backend API (`backend/`) — **IN PROGRESS**
-- **Status:** TASK-BE-01 through TASK-BE-14 completed (Server Setup, Database Models, Authentication, IPFS Metadata Upload, Event Management API, Ticket Purchase & Relayer Minting, Ticket Resale API & User Ticket Lifecycle, Dynamic QR Verification Engine, Blockchain Event Listener & Recovery Engine, Rate Limiting & Security Hardening via `app.ts` middleware, Event Location Field, Ticket Ownership History API, Organizer Analytics API, Admin Monitoring API). 405 backend tests passing across 41 suites.
-- **Next Focus:** Complete TASK-BE-15, wire frontend pages to the backend API (replace `lib/mockData.ts`, send the JWT), then TASK-DO-01..03. Open backend items: audit fixes (AUDIT-01 to AUDIT-07), direct-transfer gap and mint race (see "Known Gaps" below).
+- **Status:** TASK-BE-01 through TASK-BE-15 completed (Server Setup, Database Models, Authentication, IPFS Metadata Upload, Event Management API, Ticket Purchase & Relayer Minting, Ticket Resale API & User Ticket Lifecycle, Dynamic QR Verification Engine, Blockchain Event Listener & Recovery Engine, Rate Limiting & Security Hardening via `app.ts` middleware, Event Location Field, Ticket Ownership History API, Organizer Analytics API, Admin Monitoring API, Primary Purchase Payment). 428 backend tests passing across 41 suites.
+- **Next Focus:** Wire frontend pages to the backend API (replace `lib/mockData.ts`, send the JWT; the purchase modal must pay `payeeWallet` first, see TASK-BE-15 gaps), then TASK-DO-01..03. Open backend items: audit fixes (AUDIT-01 to AUDIT-07), direct-transfer gap and mint race (see "Known Gaps" below).
 
 ---
 
@@ -55,11 +55,24 @@
 - [x] **TASK-BE-13: Organizer Analytics API (PR #17, branch `feature/be-13-organizer-analytics`):** `GET /api/organizer/analytics` (`authenticateJWT` + `authorizeRole('organizer','admin')`) in `backend/src/features/organizer/`. Returns `{ totals, events[], recentCheckIns[] }` for the caller's own events only (admins too, not platform-wide). Per event: `ticketsSold`, `remainingQuota`, `revenue`, `checkedIn`, `attendanceRate`; check-ins are the 10 newest `isUsed` tickets by `usedAt`, joined to their `redeem` Transaction `txHash` (`''` if not synced yet). Design calls: `ticketsSold` counts `Ticket` docs (not `totalCapacity - remainingQuota`, which can double-decrement) and `revenue = ticketsSold × ticketPrice` (expected primary revenue; not summed from mint Transactions, see gap below). Revenue is float ETH (`0.30000000000000004`), so format on the frontend. FE-07 organizer dashboard still uses its hard-coded `ORGANIZER_EVENTS`/`RECENT_CHECKINS`; wire it to this endpoint. Spec/plan in `docs/superpowers/`. 7 tests, suite 377/377.
 
 - [x] **TASK-BE-14: Admin Monitoring API (branch `feature/be-14-admin-monitoring`, cut from `master` before BE-13/PR #17 merged):** `backend/src/features/admin/`, all routes `authenticateJWT` + `authorizeRole('admin')`. `GET /api/admin/transactions?type=&status=&page=&limit=` (newest `timestamp` first, `{ transactions, pagination }`, `limit` max 100). `GET /api/admin/sync-status` returns `{ lastProcessedBlock, lastSyncedAt, chainHead, blocksBehind, resyncFromBlock }`; an RPC failure gives `chainHead`/`blocksBehind: null` instead of an error. `POST /api/admin/sync/resync { fromBlock }` returns 202 and stores `SyncState.resyncFromBlock` (clamped up to `CONTRACT_DEPLOYMENT_BLOCK`; last request wins). **Resync design (decided):** the API never touches the checkpoint, because the running listener's `$max` checkpoint write would undo a rewind. Instead `ListenerService` runs a 30s `tick()` (unref'd `setInterval`, cleared in `stop()`, re-entry guarded): it replays `resyncFromBlock..head` via the extracted `replayRange(from, to, saveCheckpoint=false)`, clears the request only if unchanged (a newer request survives), releases `lowestFailedBlock` if covered, then runs a regular `catchUpFromLastCheckpoint()`. That periodic catch-up keeps `lastProcessedBlock`/`updatedAt` current in quiet periods (so `blocksBehind` and `lastSyncedAt` are meaningful) and re-covers failed live events without a restart. A failed replay leaves the request in place for the next tick. Nothing happens if the listener process is down. Added `BlockchainService.getBlockNumber()`. Not done: manual re-mint/refund of `PENDING_MINT` (needs AUDIT-09's `eventId` + real tx hash first); `Transaction` has no `blockNumber`, so the dashboard's Block column has no data; FE admin dashboard still on mock data. Spec/plan in `docs/superpowers/`. 18 tests (14 API, 4 tick); suite 388/388.
+- [x] **TASK-BE-15: Primary Purchase Payment (branch `feature/be-15-primary-purchase-payment`, cut from `master`):** design `docs/superpowers/specs/2026-12-01-task-be-15-primary-purchase-payment-design.md`, plan in `docs/superpowers/plans/`. Buyer pays ETH straight to the organizer, backend verifies, relayer mints; no contract change, backend only.
+  - `POST /api/tickets/purchase { eventId, paymentTxHash? }`: hash (`0x` + 64 hex, lowercased) required for paid events (400), ignored for free ones (free flow unchanged). Payee = organizer `User.walletAddress`; `GET /api/events/:id` now returns it as `payeeWallet` (lowercase or null).
+  - New `BlockchainService.verifyPaymentOnChain({ txHash, fromWallet, toWallet, minValueWei })`: mined, `status === 1`, `from` = JWT wallet, `to` = payee, `value >= parseEther(ticketPrice)`; any mismatch 400.
+  - Replay guard: right after verification the purchase's `Transaction` row is inserted as a claim (`txHash: pending_mint_<hash>`, `status: PENDING_MINT`, new unique sparse `paymentTxHash`) before quota/mint; reuse → 409. Any rejection after the claim (sold out, inactive, deadline, mint failure) keeps the row `PENDING_MINT` and logs `[ADMIN_ALERT_PAID_NOT_MINTED]`. If the mint succeeded but a later DB write failed, it logs `[ADMIN_ALERT_PAID_MINTED_UNSETTLED]` (with `mintTxHash`/`tokenId`) instead and best-effort writes the `tokenId` onto the still-`PENDING_MINT` claim row. Success updates the claim row to `SUCCESS` with the mint hash and `tokenId`.
+  - Listener-first races: a duplicate `Ticket` after mint counts as success; a duplicate mint `Transaction` deletes the listener's row (no `paymentTxHash`) and retries the claim update, so the payment hash is never left unheld.
+  - E2E purchase test now pays the organizer first and checks a replayed hash → 409. Result on the branch before merging master: 393/393 backend tests in 38 suites, `tsc --noEmit` clean, E2E 6/6.
 
 ### Known Gaps (found by E2E, NOT yet fixed)
 - **Listener zeroes mint prices:** `ticketMinted.handler.ts` upserts the mint `Transaction` by `txHash` with `price: 0`, overwriting the `event.ticketPrice` written by `purchaseTicketService`. Any revenue/history built from `Transaction.price` is wrong for mints (BE-13 avoids it; BE-12 history will hit it). Fix: don't set `price` in the upsert's update (use `$setOnInsert`).
 - **Direct wallet-to-wallet transfers are invisible to the listener:** `EventTicketNFT` emits `TicketTransferred` only on mint and `buyResoldTicket`; a plain ERC721 `transferFrom` emits only the standard `Transfer`, so MongoDB keeps the old `ownerWallet`. `/api/tickets/verify` is unaffected (it reads `ownerOf` on-chain). Fix options: listen to ERC721 `Transfer`, or override `_update` in the contract to emit `TicketTransferred`.
 - **Possible purchase/listener race:** both `purchaseTicketService` and the listener's mint handler decrement `remainingQuota`; the only guard is "ticket already exists with same `mintTxHash`". If the listener sees the mint before the API's `Ticket.create`, quota is decremented twice and the API's create can fail (surfacing as a failed mint). Not triggered in the E2E run (timing dependent). Prefer a single owner of the quota decrement.
+- **TASK-BE-15 open items:** (1) the listener's mint upsert resets the paid mint `Transaction.price` to 0; (2) a listener re-upsert in the instant between the fallback's delete and retry can give a false 500 / `PAID_NOT_MINTED` alert (no double spend); (3) payment is accepted at 1 confirmation (any mined status-1 receipt); (4) frontend payment step not built: the purchase modal must send `ticketPrice` ETH to `payeeWallet`, then call purchase with `paymentTxHash`; (5) paid `PENDING_MINT` rows are listed by the admin API only once TASK-BE-14 merges; refund/re-mint is manual.
+  - A crash between mint and settling the claim leaves a `PENDING_MINT` row with `tokenId` '0' and no alert; `Transaction` has no `eventId` (AUDIT-09). Any `PENDING_MINT` reconciliation/refund (BE-14 follow-up) must check on-chain `TicketMinted` / `Ticket` for the buyer before refunding.
+  - Overpayment is accepted but only `ticketPrice` is stored as `price`; refunding an overpaid row needs the on-chain tx value.
+  - Payment verification has no time/block bound: any earlier unused buyer→organizer transfer >= price can be redeemed.
+  - An organizer buying their own event pays themselves (only gas).
+  - Claim rows use `tokenId` '0'; BE-12 token history must filter by `status`.
+  - `[ADMIN_ALERT_PAID_MINTED_UNSETTLED]` means the ticket was minted (`mintTxHash`/`tokenId` in the log) but the DB was not settled: do not refund.
 - **`LISTENER_CHECKPOINT_INTERVAL` is unused:** defined in env (documented as blocks) but the service hardcodes a 30s checkpoint throttle.
 - **Not covered:** WebSocket provider path, reorg handling, live Optimism Sepolia RPC. Mint handler is non-atomic (a crash between ticket upsert and quota decrement skips the decrement on retry).
 
@@ -77,9 +90,9 @@ Whole-repo audit at commit `da46902`. Found by reading the code; nothing below i
 
 ### Must fix
 
-- [ ] **AUDIT-01 — Tickets are free and unlimited.** `backend/src/features/tickets/tickets.service.ts` `purchaseTicketService` (L16-58).
+- [ ] **AUDIT-01 — Tickets are free and unlimited.** PARTLY DONE 2026-12-01: payment is now required and verified (TASK-BE-15); the per-wallet limit is still open. `backend/src/features/tickets/tickets.service.ts` `purchaseTicketService`.
   - Problem: no payment step (PRD FR-04 step 2 "Payment succeeds") and no limit per wallet. A logged-in user can loop `POST /api/tickets/purchase`, take every seat for free and burn relayer gas.
-  - Fix: before the quota decrement, count `Ticket` rows for `{ eventId, ownerWallet }` and reject above a small limit with 400. Real payment is a product decision for the human owner: ask before building it. Until then, document that payment is simulated.
+  - Fix: before the quota decrement, count `Ticket` rows for `{ eventId, ownerWallet }` and reject above a small limit with 400. Payment is done (TASK-BE-15); this per-wallet limit is the remaining fix.
 
 - [ ] **AUDIT-02 — Resale price cap can be bypassed by a direct transfer.** `contracts/src/EventTicketNFT.sol`.
   - Problem: standard ERC-721 `transferFrom` / `safeTransferFrom` are open, so a scalper takes payment off-platform and transfers the ticket, skipping `maxResalePrice` and `saleDeadline` (breaks PRD FR-06).
@@ -176,7 +189,7 @@ Whole-repo audit at commit `da46902`. Found by reading the code; nothing below i
 ## ⏳ What Needs to be Done Next
 
 ### **Phase 2: Backend API & Event Listener (`backend/`) — IN PROGRESS**
-- [ ] Fix audit findings AUDIT-01 to AUDIT-07 (AUDIT-08 done; see **🔍 Audit Findings** above).
+- [ ] Fix audit findings AUDIT-01 to AUDIT-07 (AUDIT-08 done, AUDIT-01 payment part done; see **🔍 Audit Findings** above).
 - [x] Initialize Express + TypeScript project & MongoDB Mongoose connection.
 - [x] Implement database models (`User`, `Event`, `Ticket`, `Transaction`, `SyncState`).
 - [x] Implement Thirdweb Embedded Wallet authentication & JWT middleware.
@@ -192,7 +205,7 @@ Whole-repo audit at commit `da46902`. Found by reading the code; nothing below i
 - [x] Implement Ticket Ownership History API (`GET /api/tickets/:tokenId/history`, TASK-BE-12).
 - [x] Organizer Analytics API (`GET /api/organizer/analytics`, TASK-BE-13).
 - [x] Admin Monitoring API (`/api/admin/*`, TASK-BE-14).
-- [ ] Implement remaining backend API (TASK-BE-15: primary purchase payment).
+- [x] Primary purchase payment: verified on-chain ETH payment before mint (TASK-BE-15).
 
 ---
 

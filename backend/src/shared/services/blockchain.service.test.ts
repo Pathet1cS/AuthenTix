@@ -253,6 +253,7 @@ describe('Blockchain Service & withRetry', () => {
       beforeEach(() => {
         mockProvider = {
           getTransactionReceipt: jest.fn(),
+          getTransaction: jest.fn(),
         };
         mockContract.runner = { provider: mockProvider };
       });
@@ -459,6 +460,69 @@ describe('Blockchain Service & withRetry', () => {
               buyerWallet: '0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc',
             }),
           ).rejects.toThrow('ListingSold event not found or parameters do not match');
+        });
+      });
+
+      describe('verifyPaymentOnChain', () => {
+        const BUYER = '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC';
+        const PAYEE = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
+        const params = {
+          txHash: '0xpayTx',
+          fromWallet: BUYER.toLowerCase(),
+          toWallet: PAYEE.toLowerCase(),
+          minValueWei: ethers.parseEther('0.1'),
+        };
+
+        beforeEach(() => {
+          mockProvider.getTransaction.mockResolvedValue({ from: BUYER, to: PAYEE, value: 100000000000000000n });
+          mockProvider.getTransactionReceipt.mockResolvedValue({ status: 1 });
+        });
+
+        it('accepts value exactly equal', async () => {
+          await expect(service.verifyPaymentOnChain(params)).resolves.toBeUndefined();
+          expect(mockProvider.getTransaction).toHaveBeenCalledWith('0xpayTx');
+        });
+
+        it('accepts overpayment', async () => {
+          mockProvider.getTransaction.mockResolvedValue({ from: BUYER, to: PAYEE, value: 2n * 10n ** 17n });
+          await expect(service.verifyPaymentOnChain(params)).resolves.toBeUndefined();
+        });
+
+        it('rejects unknown tx', async () => {
+          mockProvider.getTransaction.mockResolvedValue(null);
+          await expect(service.verifyPaymentOnChain(params)).rejects.toMatchObject({ statusCode: 400 });
+        });
+
+        it('rejects pending tx', async () => {
+          mockProvider.getTransactionReceipt.mockResolvedValue(null);
+          await expect(service.verifyPaymentOnChain(params)).rejects.toMatchObject({ statusCode: 400 });
+        });
+
+        it('rejects reverted tx', async () => {
+          mockProvider.getTransactionReceipt.mockResolvedValue({ status: 0 });
+          await expect(service.verifyPaymentOnChain(params)).rejects.toMatchObject({ statusCode: 400 });
+        });
+
+        it('rejects wrong sender', async () => {
+          await expect(
+            service.verifyPaymentOnChain({ ...params, fromWallet: '0x1111111111111111111111111111111111111111' }),
+          ).rejects.toMatchObject({ statusCode: 400 });
+        });
+
+        it('rejects wrong payee', async () => {
+          await expect(
+            service.verifyPaymentOnChain({ ...params, toWallet: '0x1111111111111111111111111111111111111111' }),
+          ).rejects.toMatchObject({ statusCode: 400 });
+        });
+
+        it('rejects to: null', async () => {
+          mockProvider.getTransaction.mockResolvedValue({ from: BUYER, to: null, value: 100000000000000000n });
+          await expect(service.verifyPaymentOnChain(params)).rejects.toMatchObject({ statusCode: 400 });
+        });
+
+        it('rejects underpayment', async () => {
+          mockProvider.getTransaction.mockResolvedValue({ from: BUYER, to: PAYEE, value: ethers.parseEther('0.09') });
+          await expect(service.verifyPaymentOnChain(params)).rejects.toMatchObject({ statusCode: 400 });
         });
       });
     });

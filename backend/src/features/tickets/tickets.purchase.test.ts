@@ -14,6 +14,7 @@ jest.mock('@/config/env', () => ({
 jest.mock('@/shared/services/blockchain.service', () => ({
   blockchainService: {
     mintTicketOnChain: jest.fn(),
+    verifyPaymentOnChain: jest.fn(),
   },
   withRetry: jest.fn(),
 }));
@@ -26,6 +27,7 @@ import { app } from '@/app';
 import { Event } from '@/shared/models/event.model';
 import { Ticket } from '@/shared/models/ticket.model';
 import { Transaction } from '@/shared/models/transaction.model';
+import { User } from '@/shared/models/user.model';
 import { env } from '@/config/env';
 import { withRetry } from '@/shared/services/blockchain.service';
 
@@ -33,6 +35,7 @@ describe('POST /api/tickets/purchase Integration', () => {
   let mongoServer: MongoMemoryServer;
   const buyerWallet = '0x2222222222222222222222222222222222222222';
   let buyerToken: string;
+  const PAY = '0x' + 'a'.repeat(64);
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
@@ -40,6 +43,7 @@ describe('POST /api/tickets/purchase Integration', () => {
     await Event.init();
     await Ticket.init();
     await Transaction.init();
+    await User.init();
 
     const userId = new mongoose.Types.ObjectId().toString();
     buyerToken = jwt.sign(
@@ -63,12 +67,19 @@ describe('POST /api/tickets/purchase Integration', () => {
     await Event.deleteMany({});
     await Ticket.deleteMany({});
     await Transaction.deleteMany({});
+    await User.deleteMany({});
     jest.clearAllMocks();
   });
 
   async function createEvent(remainingQuota = 5) {
+    const organizer = await User.create({
+      walletAddress: '0x9999999999999999999999999999999999999999',
+      email: 'organizer@test.com',
+      name: 'Organizer',
+      role: 'organizer',
+    });
     return Event.create({
-      organizerId: new mongoose.Types.ObjectId(),
+      organizerId: organizer._id,
       name: 'Festival 2026',
       description: 'Electric vibes',
       location: 'Jakarta',
@@ -111,7 +122,7 @@ describe('POST /api/tickets/purchase Integration', () => {
     const res = await request(app)
       .post('/api/tickets/purchase')
       .set('Authorization', `Bearer ${buyerToken}`)
-      .send({ eventId: event._id.toString() });
+      .send({ eventId: event._id.toString(), paymentTxHash: PAY });
 
     expect(res.status).toBe(201);
     expect(res.body.success).toBe(true);
@@ -121,13 +132,25 @@ describe('POST /api/tickets/purchase Integration', () => {
 
   it('should return 400 if event is sold out', async () => {
     const event = await createEvent(0);
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
 
     const res = await request(app)
       .post('/api/tickets/purchase')
       .set('Authorization', `Bearer ${buyerToken}`)
-      .send({ eventId: event._id.toString() });
+      .send({ eventId: event._id.toString(), paymentTxHash: PAY });
 
     expect(res.status).toBe(400);
     expect(res.body.error || res.body.message).toContain('sold out');
+    consoleSpy.mockRestore();
+  });
+
+  it('rejects malformed paymentTxHash', async () => {
+    const res = await request(app)
+      .post('/api/tickets/purchase')
+      .set('Authorization', `Bearer ${buyerToken}`)
+      .send({ eventId: new mongoose.Types.ObjectId().toString(), paymentTxHash: '0x1234' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error || res.body.message).toContain('Invalid payment transaction hash');
   });
 });

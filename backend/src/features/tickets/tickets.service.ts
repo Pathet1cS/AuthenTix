@@ -1,10 +1,12 @@
 import { Event } from '@/shared/models/event.model';
 import { Ticket } from '@/shared/models/ticket.model';
 import { Transaction } from '@/shared/models/transaction.model';
+import { User } from '@/shared/models/user.model';
 import { blockchainService, withRetry } from '@/shared/services/blockchain.service';
 import { consumeNonce } from '@/shared/services/nonce.service';
 import { verifyWalletSignature } from '@/shared/utils/signature';
 import { createError } from '@/shared/utils/appError';
+import { isDuplicateKeyError } from '@/shared/utils/mongoErrors';
 import { VerifyTicketPayload, serializeQrPayload } from './tickets.validation';
 import { ethers } from 'ethers';
 
@@ -16,6 +18,7 @@ export interface PurchaseTicketResult {
 export async function purchaseTicketService(
   buyerWallet: string,
   eventId: string,
+  paymentTxHash?: string,
 ): Promise<PurchaseTicketResult> {
   const normalizedWallet = buyerWallet.trim().toLowerCase();
 
@@ -24,39 +27,97 @@ export async function purchaseTicketService(
     throw createError('Event not found', 404);
   }
 
-  if (event.status === 'soldout' || event.remainingQuota <= 0) {
-    throw createError('Event is sold out', 400);
+  // Set only for paid events; free events skip payment and the claim row.
+  let paymentHash: string | undefined;
+  if (event.ticketPrice > 0) {
+    if (!paymentTxHash) {
+      throw createError('Payment transaction hash is required for paid events', 400);
+    }
+    paymentHash = paymentTxHash.trim().toLowerCase();
+
+    const organizer = await User.findById(event.organizerId);
+    if (!organizer) {
+      throw createError('Event organizer wallet not found', 500);
+    }
+
+    await blockchainService.verifyPaymentOnChain({
+      txHash: paymentHash,
+      fromWallet: normalizedWallet,
+      toWallet: organizer.walletAddress.toLowerCase(),
+      minValueWei: ethers.parseEther(event.ticketPrice.toString()),
+    });
+
+    // Claim the payment before touching quota or the relayer, so one payment
+    // can never buy two tickets even under concurrent requests.
+    try {
+      await Transaction.create({
+        txHash: `pending_mint_${paymentHash}`,
+        type: 'mint',
+        tokenId: '0',
+        fromWallet: ethers.ZeroAddress,
+        toWallet: normalizedWallet,
+        price: event.ticketPrice,
+        timestamp: new Date(),
+        status: 'PENDING_MINT',
+        paymentTxHash: paymentHash,
+      });
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        throw createError('Payment transaction already used', 409);
+      }
+      throw error;
+    }
   }
 
-  if (event.status !== 'active') {
-    throw createError('Event is not active for ticket purchase', 400);
+  // The claim row stays PENDING_MINT; this alert is what lets an admin refund or re-mint.
+  const alertPaidNotMinted = (reason: unknown) =>
+    console.error('[ADMIN_ALERT_PAID_NOT_MINTED] Buyer paid but no ticket was minted:', {
+      buyerWallet: normalizedWallet,
+      eventId: event._id.toString(),
+      paymentTxHash: paymentHash,
+      reason: reason instanceof Error ? reason.message : reason,
+      timestamp: new Date().toISOString(),
+    });
+
+  try {
+    if (event.status === 'soldout' || event.remainingQuota <= 0) {
+      throw createError('Event is sold out', 400);
+    }
+
+    if (event.status !== 'active') {
+      throw createError('Event is not active for ticket purchase', 400);
+    }
+
+    if (new Date() > new Date(event.saleDeadline)) {
+      throw createError('Ticket sale deadline has passed', 400);
+    }
+
+    if (event.onChainEventId === undefined || event.onChainEventId === null) {
+      throw createError('Event is not yet registered on-chain', 500);
+    }
+
+    // Atomically decrement quota
+    const updatedEvent = await Event.findOneAndUpdate(
+      { _id: event._id, remainingQuota: { $gt: 0 } },
+      { $inc: { remainingQuota: -1 } },
+      { new: true },
+    );
+
+    if (!updatedEvent) {
+      throw createError('Event is sold out', 400);
+    }
+
+    // If quota reaches 0, mark as soldout
+    if (updatedEvent.remainingQuota === 0) {
+      await Event.findByIdAndUpdate(event._id, { status: 'soldout' });
+    }
+  } catch (error) {
+    if (paymentHash) alertPaidNotMinted(error);
+    throw error;
   }
 
-  if (new Date() > new Date(event.saleDeadline)) {
-    throw createError('Ticket sale deadline has passed', 400);
-  }
-
-  if (event.onChainEventId === undefined || event.onChainEventId === null) {
-    throw createError('Event is not yet registered on-chain', 500);
-  }
-
-  // Atomically decrement quota
-  const updatedEvent = await Event.findOneAndUpdate(
-    { _id: event._id, remainingQuota: { $gt: 0 } },
-    { $inc: { remainingQuota: -1 } },
-    { new: true },
-  );
-
-  if (!updatedEvent) {
-    throw createError('Event is sold out', 400);
-  }
-
-  // If quota reaches 0, mark as soldout
-  if (updatedEvent.remainingQuota === 0) {
-    await Event.findByIdAndUpdate(event._id, { status: 'soldout' });
-  }
-
-  // Execute relayer mint with retry
+  // Execute relayer mint with retry. `minted` lets the catch tell "never minted" from "minted, DB write failed".
+  let minted: { tokenId: string; txHash: string } | undefined;
   try {
     const mintResult = await withRetry(
       () =>
@@ -68,36 +129,91 @@ export async function purchaseTicketService(
       3,
       500,
     );
+    minted = mintResult;
 
     // Success persistence
-    await Ticket.create({
-      tokenId: mintResult.tokenId,
-      eventId: event._id,
-      ownerWallet: normalizedWallet,
-      tokenURI: event.metadataCID,
-      mintTxHash: mintResult.txHash,
-      lastTransferTxHash: '',
-      blockNumber: mintResult.blockNumber,
-      isUsed: false,
-      usedAt: null,
-    });
+    try {
+      await Ticket.create({
+        tokenId: mintResult.tokenId,
+        eventId: event._id,
+        ownerWallet: normalizedWallet,
+        tokenURI: event.metadataCID,
+        mintTxHash: mintResult.txHash,
+        lastTransferTxHash: '',
+        blockNumber: mintResult.blockNumber,
+        isUsed: false,
+        usedAt: null,
+      });
+    } catch (error) {
+      // The event listener already indexed this ticket from the same mint.
+      if (!isDuplicateKeyError(error)) throw error;
+    }
 
-    await Transaction.create({
-      txHash: mintResult.txHash,
-      type: 'mint',
-      tokenId: mintResult.tokenId,
-      fromWallet: ethers.ZeroAddress,
-      toWallet: normalizedWallet,
-      price: event.ticketPrice,
-      timestamp: new Date(),
-      status: 'SUCCESS',
-    });
+    if (paymentHash) {
+      const settleClaim = () =>
+        Transaction.updateOne(
+          { paymentTxHash: paymentHash },
+          { txHash: mintResult.txHash, tokenId: mintResult.tokenId, status: 'SUCCESS' },
+        );
+      try {
+        await settleClaim();
+      } catch (error) {
+        if (!isDuplicateKeyError(error)) throw error;
+        // The event listener already indexed this mint. Drop its row, not the claim,
+        // so the payment link survives a crash between the two writes.
+        await Transaction.deleteOne({
+          txHash: mintResult.txHash,
+          paymentTxHash: { $exists: false },
+        });
+        await settleClaim();
+      }
+    } else {
+      await Transaction.create({
+        txHash: mintResult.txHash,
+        type: 'mint',
+        tokenId: mintResult.tokenId,
+        fromWallet: ethers.ZeroAddress,
+        toWallet: normalizedWallet,
+        price: event.ticketPrice,
+        timestamp: new Date(),
+        status: 'SUCCESS',
+      });
+    }
 
     return {
       tokenId: mintResult.tokenId,
       txHash: mintResult.txHash,
     };
   } catch (error: any) {
+    if (paymentHash && minted) {
+      // Ticket is on-chain; only the DB settle failed. Must not be refunded or re-minted.
+      console.error('[ADMIN_ALERT_PAID_MINTED_UNSETTLED] Ticket minted but payment claim not settled:', {
+        buyerWallet: normalizedWallet,
+        eventId: event._id.toString(),
+        paymentTxHash: paymentHash,
+        mintTxHash: minted.txHash,
+        tokenId: minted.tokenId,
+        reason: error?.message || error,
+        timestamp: new Date().toISOString(),
+      });
+      // Best effort: link the claim row (still PENDING_MINT) to the minted token.
+      await Transaction.updateOne({ paymentTxHash: paymentHash }, { tokenId: minted.tokenId }).catch(
+        () => undefined,
+      );
+      throw createError(
+        'Minting failed after retries. Transaction queued as PENDING_MINT for recovery.',
+        500,
+      );
+    }
+    if (paymentHash) {
+      // The claim row already records this purchase as PENDING_MINT.
+      alertPaidNotMinted(error);
+      throw createError(
+        'Minting failed after retries. Transaction queued as PENDING_MINT for recovery.',
+        500,
+      );
+    }
+
     // PRD Section 13 Failure Recovery
     const placeholderTxHash = `pending_mint_${new Date().getTime()}_${Math.random().toString(36).substring(2, 9)}`;
 

@@ -1,6 +1,7 @@
-import mongoose, { FilterQuery } from 'mongoose';
+import mongoose, { Document, FilterQuery, Types } from 'mongoose';
 import { ethers } from 'ethers';
 import { Event, IEvent } from '@/shared/models/event.model';
+import { User } from '@/shared/models/user.model';
 import { UploadFile, uploadJsonToIpfs } from '@/shared/utils/ipfs';
 import { buildEventMetadata, uploadEventAssets } from './event.metadata';
 import { createError } from '@/shared/utils/appError';
@@ -148,11 +149,20 @@ export async function getEventsService(query: GetEventsServiceQuery): Promise<Pa
   };
 }
 
-export async function getEventByIdService(id: string): Promise<IEvent | null> {
+export type EventDetail = Omit<IEvent, keyof Document> & {
+  _id: Types.ObjectId;
+  payeeWallet: string | null;
+};
+
+export async function getEventByIdService(id: string): Promise<EventDetail | null> {
   if (!mongoose.Types.ObjectId.isValid(id)) {
     throw createError('Invalid event ID format', 400);
   }
 
-  const event = await Event.findById(id).exec();
-  return event;
+  const event = await Event.findById(id).lean<Omit<EventDetail, 'payeeWallet'>>();
+  if (!event) return null;
+
+  // Buyers pay this address before purchase; must match the wallet the purchase service verifies against.
+  const organizer = await User.findById(event.organizerId).select('walletAddress').lean();
+  return { ...event, payeeWallet: organizer?.walletAddress.toLowerCase() ?? null };
 }
