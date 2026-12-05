@@ -233,6 +233,18 @@ describe('Blockchain Service & withRetry', () => {
         expect(mockProvider.getTransactionReceipt).toHaveBeenCalledWith(hashFor(9));
       });
 
+      it('"nonce too low" after an ambiguous attempt is unknown, never a re-sign', async () => {
+        mockProvider.broadcastTransaction
+          .mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'TIMEOUT' }))
+          .mockRejectedValueOnce(Object.assign(new Error('nonce too low'), { code: 'NONCE_EXPIRED' }));
+        mockProvider.getTransaction.mockRejectedValue(new Error('rpc lagging'));
+
+        const error = await service.mintTicketOnChain(mintParams).catch((e) => e);
+
+        expect(error).toBeInstanceOf(TxOutcomeUnknownError);
+        expect(mockSigner.signTransaction).toHaveBeenCalledTimes(1);
+      });
+
       it('a revert in gas estimation is not retried and takes no nonce', async () => {
         mockSigner.estimateGas.mockRejectedValueOnce(callException('Event sold out'));
 
@@ -256,14 +268,43 @@ describe('Blockchain Service & withRetry', () => {
         expect(mockSigner.getNonce).toHaveBeenCalledWith('pending');
       });
 
-      it('a failed signing resets the counter so no nonce gap is left', async () => {
+      const params = { onChainEventId: 1, maxResalePrice: 1n, saleDeadline: 1, totalCapacity: 1 };
+
+      it('a failed signing hands its nonce out again, so no gap is left', async () => {
         mockSigner.signTransaction.mockRejectedValueOnce(new Error('hsm unavailable'));
-        mockSigner.getNonce.mockResolvedValueOnce(7).mockResolvedValueOnce(7);
 
-        await service.registerEventOnChain({ onChainEventId: 1, maxResalePrice: 1n, saleDeadline: 1, totalCapacity: 1 });
+        await service.registerEventOnChain(params);
+        await service.registerEventOnChain(params);
 
-        expect(mockSigner.getNonce).toHaveBeenCalledTimes(2);
-        expect(mockProvider.broadcastTransaction).toHaveBeenCalledWith(rawFor(7));
+        expect(mockSigner.getNonce).toHaveBeenCalledTimes(1);
+        expect(mockProvider.broadcastTransaction.mock.calls.map((c: any[]) => c[0])).toEqual([rawFor(7), rawFor(8)]);
+      });
+
+      it('re-reads the node nonce after a clash only once nothing else is in flight', async () => {
+        // A is rejected (nonce taken elsewhere) while B still holds nonce 8 unbroadcast.
+        let releaseB!: () => void;
+        const bHeld = new Promise<void>((resolve) => (releaseB = resolve));
+        mockSigner.signTransaction.mockImplementation(async (tx: any) => {
+          if (tx.nonce === 8) await bHeld;
+          return rawFor(tx.nonce);
+        });
+        mockProvider.broadcastTransaction.mockImplementation(async (raw: string) => {
+          if (raw === rawFor(7)) throw Object.assign(new Error('nonce too low'), { code: 'NONCE_EXPIRED' });
+          return {};
+        });
+        mockSigner.getNonce.mockResolvedValueOnce(7).mockResolvedValueOnce(8);
+
+        const a = service.registerEventOnChain(params).catch((e) => e);
+        const b = service.registerEventOnChain(params);
+        await new Promise((r) => setTimeout(r, 20));
+        releaseB();
+        await b;
+        const aResult = await a;
+
+        // A's retry did not reuse 8 (held by B) and resynced only after B finished.
+        const sent = mockProvider.broadcastTransaction.mock.calls.map((c: any[]) => c[0]);
+        expect(sent.filter((r: string) => r === rawFor(8))).toHaveLength(1);
+        expect(aResult).toEqual({ txHash: expect.any(String) });
       });
     });
 

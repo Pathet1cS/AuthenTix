@@ -27,7 +27,7 @@ import { User } from '@/shared/models/user.model';
 import { Event } from '@/shared/models/event.model';
 import { Ticket } from '@/shared/models/ticket.model';
 import { signToken } from '@/shared/utils/jwt';
-import { blockchainService, withRetry } from '@/shared/services/blockchain.service';
+import { blockchainService } from '@/shared/services/blockchain.service';
 import { serializeQrPayload } from './tickets.validation';
 import mongoose from 'mongoose';
 
@@ -146,7 +146,7 @@ describe('POST /api/tickets/verify', () => {
     (blockchainService.ownerOfOnChain as jest.Mock).mockResolvedValue(
       holderWallet.address.toLowerCase(),
     );
-    (withRetry as jest.Mock).mockResolvedValue({
+    (blockchainService.markUsedOnChain as jest.Mock).mockResolvedValue({
       txHash: '0xredeemtx',
       blockNumber: 555,
       alreadyUsed: false,
@@ -193,7 +193,7 @@ describe('POST /api/tickets/verify', () => {
     (blockchainService.ownerOfOnChain as jest.Mock).mockResolvedValue(
       holderWallet.address.toLowerCase(),
     );
-    (withRetry as jest.Mock).mockResolvedValue({
+    (blockchainService.markUsedOnChain as jest.Mock).mockResolvedValue({
       txHash: '0xredeemtx',
       blockNumber: 555,
       alreadyUsed: false,

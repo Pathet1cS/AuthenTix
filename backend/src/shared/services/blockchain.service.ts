@@ -71,17 +71,33 @@ function isAlreadyKnown(error: unknown): boolean {
  * Hands out relayer nonces in order, so parallel requests never sign two
  * transactions with the same nonce (AUDIT-06).
  *
+ * A nonce that was definitely not used (signing failed, node said "insufficient
+ * funds") goes back to a free list and is handed out again first, so no gap is
+ * left. After an outcome that may have consumed a nonce elsewhere, the counter is
+ * re-read from the node, but only once no allocated nonce is still in flight, so
+ * a nonce that is held in-process is never handed out twice.
+ *
  * shortcut: the counter lives in this process. It only holds while one backend
  * instance sends from the relayer wallet; a second instance needs a shared nonce store.
  */
 class RelayerNonceManager {
   private next: number | null = null;
+  private free: number[] = [];
+  private inFlight = 0;
+  private stale = false;
   private queue: Promise<unknown> = Promise.resolve();
 
   allocate(signer: ethers.Signer): Promise<number> {
     const result = this.queue.then(async () => {
-      if (this.next === null) {
+      if (this.next === null || (this.stale && this.inFlight === 0)) {
         this.next = await signer.getNonce('pending');
+        this.free = [];
+        this.stale = false;
+      }
+      this.inFlight++;
+      if (this.free.length > 0) {
+        this.free.sort((a, b) => a - b);
+        return this.free.shift()!;
       }
       return this.next++;
     });
@@ -89,9 +105,21 @@ class RelayerNonceManager {
     return result;
   }
 
-  /** Re-read the nonce from the node on the next send, closing any gap left by a failed send. */
-  reset(): void {
-    this.next = null;
+  /** The nonce was not used by any transaction: hand it out again. */
+  releaseUnused(nonce: number): void {
+    this.inFlight--;
+    this.free.push(nonce);
+  }
+
+  /** A transaction with this nonce reached the node. */
+  releaseUsed(): void {
+    this.inFlight--;
+  }
+
+  /** The node's view may differ from ours (nonce taken elsewhere, or outcome unknown). */
+  releaseAndResync(): void {
+    this.inFlight--;
+    this.stale = true;
   }
 }
 
@@ -161,17 +189,18 @@ export class BlockchainService {
 
     for (let attempt = 1; ; attempt++) {
       let raw: string;
+      let nonce: number;
       try {
         const unsigned = await this.contract.getFunction(method).populateTransaction(...args);
         // A revert surfaces here, before a nonce is taken.
         const gasLimit = await signer.estimateGas(unsigned);
-        const nonce = await this.nonces.allocate(signer);
+        nonce = await this.nonces.allocate(signer);
         try {
           raw = await signer.signTransaction(
             await signer.populateTransaction({ ...unsigned, gasLimit, nonce }),
           );
         } catch (error) {
-          this.nonces.reset();
+          this.nonces.releaseUnused(nonce);
           throw error;
         }
       } catch (error: any) {
@@ -182,10 +211,20 @@ export class BlockchainService {
 
       txHash = ethers.keccak256(raw);
       const outcome = await this.broadcast(raw, txHash);
-      if (outcome.status === 'sent') break;
-
-      this.nonces.reset();
-      if (outcome.status === 'unknown') throw new TxOutcomeUnknownError(txHash, outcome.error);
+      if (outcome.status === 'sent') {
+        this.nonces.releaseUsed();
+        break;
+      }
+      if (outcome.status === 'unknown') {
+        this.nonces.releaseAndResync();
+        throw new TxOutcomeUnknownError(txHash, outcome.error);
+      }
+      if ((outcome.error as any)?.code === 'INSUFFICIENT_FUNDS') {
+        this.nonces.releaseUnused(nonce);
+      } else {
+        // Nonce too low / underpriced: another transaction holds this nonce.
+        this.nonces.releaseAndResync();
+      }
       if (attempt >= SEND_ATTEMPTS) throw outcome.error;
       await this.sleep(attempt);
     }
@@ -225,7 +264,11 @@ export class BlockchainService {
       } catch (error: any) {
         lastError = error;
         if (isAlreadyKnown(error) || (await this.isTxKnown(txHash))) return { status: 'sent' };
-        if (REJECTION_CODES.has(error?.code)) return { status: 'rejected', error };
+        // Only a first attempt's rejection is clean. After an ambiguous attempt,
+        // "nonce too low" may mean that attempt was mined: never re-sign then.
+        if (REJECTION_CODES.has(error?.code)) {
+          return attempt === 1 ? { status: 'rejected', error } : { status: 'unknown', error };
+        }
         if (attempt < SEND_ATTEMPTS) await this.sleep(attempt);
       }
     }

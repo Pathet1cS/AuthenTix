@@ -89,6 +89,54 @@ describe('handleTicketMinted', () => {
     expect(updatedEvent?.remainingQuota).toBe(99);
   });
 
+  it('settles an unconfirmed PENDING_MINT row and keeps its price and payment link', async () => {
+    const eventDoc = await Event.create({
+      organizerId: new mongoose.Types.ObjectId(),
+      onChainEventId: 1,
+      name: 'Test Event',
+      description: 'Test Description',
+      location: 'Jakarta',
+      eventDate: new Date('2026-12-01'),
+      ticketPrice: 0.05,
+      maxResalePrice: 0.075,
+      saleDeadline: new Date('2026-11-30'),
+      totalCapacity: 100,
+      // The purchase API already handed its seat back after the unconfirmed send.
+      remainingQuota: 100,
+      posterCID: 'ipfs://test',
+      status: 'active',
+    });
+    const PAY = '0x' + 'a'.repeat(64);
+    await Transaction.create({
+      txHash: '0xsent',
+      type: 'mint',
+      tokenId: '0',
+      fromWallet: ethers.ZeroAddress,
+      toWallet: '0x70997970c51812dc3a010c7d01b50e0d17dc79c8',
+      price: 0.05,
+      timestamp: new Date(),
+      status: 'PENDING_MINT',
+      paymentTxHash: PAY,
+    });
+
+    await handleTicketMinted(
+      {
+        eventName: 'TicketMinted',
+        args: { tokenId: 9n, eventId: 1n, owner: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8', tokenURI: 'ipfs://t' },
+        blockNumber: 1001,
+        blockHash: '0xabc',
+        transactionHash: '0xsent',
+        logIndex: 0,
+      },
+      mockProvider,
+    );
+
+    const rows = await Transaction.find({ txHash: '0xsent' });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ status: 'SUCCESS', tokenId: '9', price: 0.05, paymentTxHash: PAY });
+    expect((await Event.findById(eventDoc._id))?.remainingQuota).toBe(99);
+  });
+
   it('should skip processing if event already processed (idempotency)', async () => {
     const eventDoc = await Event.create({
       organizerId: new mongoose.Types.ObjectId(),
