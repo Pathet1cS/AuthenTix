@@ -46,6 +46,7 @@ function makeEvent(organizerId: Types.ObjectId, name: string, ticketPrice: numbe
     name,
     description: 'desc',
     eventDate: new Date('2027-01-01'),
+    location: 'Jakarta Convention Center',
     ticketPrice,
     maxResalePrice: ticketPrice * 2,
     saleDeadline: new Date('2026-12-31'),

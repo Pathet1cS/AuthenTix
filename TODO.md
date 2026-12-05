@@ -130,12 +130,12 @@ AuthenTix/
   - Implement rate limiting middleware (100 requests per minute per IP/user).
   - Implement CORS, Helmet, and input validation for all endpoints.
 
-- [ ] **TASK-BE-11: Event Location Field** *(PRD FR-02: "Location")*
+- [x] **TASK-BE-11: Event Location Field** *(PRD FR-02: "Location")*
   - Add `location` to the `Event` model, `createEventBodySchema`, and the ERC-721 metadata attributes.
   - Return it from `GET /api/events` and `GET /api/events/:id`.
   - Not in PRD (UI-only, decide before wiring): `category`, organizer display name, USD price.
 
-- [ ] **TASK-BE-12: Ticket Ownership History API** *(supports TASK-FE-04 provenance view; not in PRD §9)*
+- [x] **TASK-BE-12: Ticket Ownership History API** *(supports TASK-FE-04 provenance view; not in PRD §9)*
   - `GET /api/tickets/:tokenId/history`: chronological `Transaction` rows for the token (`mint`, `transfer`, `resell`, `redeem`) with `txHash`, wallets, price, timestamp.
 
 - [x] **TASK-BE-13: Organizer Analytics API** *(PRD §5 Organizer: "View event analytics"; no endpoint in §9)*

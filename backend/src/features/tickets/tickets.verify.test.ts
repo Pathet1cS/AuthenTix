@@ -78,6 +78,7 @@ describe('POST /api/tickets/verify', () => {
       organizerId: new mongoose.Types.ObjectId(),
       name: 'Gate Test Fest',
       description: 'A concert to scan tickets at',
+      location: 'Jakarta',
       eventDate: new Date(Date.now() + 86400000),
       ticketPrice: 0.05,
       maxResalePrice: 0.08,

@@ -12,6 +12,7 @@ import { buildEventMetadata, uploadEventAssets } from './event.metadata';
 const input = {
   name: 'Web3 Conference',
   description: 'A conference about Web3 technologies',
+  location: 'Jakarta Convention Center',
   posterCID: 'bafyPoster',
   eventDate: new Date('2026-12-01T00:00:00.000Z'),
   saleDeadline: new Date('2026-11-30T00:00:00.000Z'),
@@ -37,6 +38,7 @@ describe('buildEventMetadata', () => {
         { trait_type: 'Ticket Price', value: 50000 },
         { trait_type: 'Max Resale Price', value: 75000 },
         { trait_type: 'Total Capacity', value: 500 },
+        { trait_type: 'Location', value: 'Jakarta Convention Center' },
       ],
     });
   });

@@ -14,6 +14,7 @@ describe('Event model', () => {
     organizerId: new mongoose.Types.ObjectId(),
     name: 'Web3 Conference',
     description: 'A conference about Web3 technologies',
+    location: 'Jakarta Convention Center',
     eventDate: new Date('2026-12-01'),
     ticketPrice: 50000,
     maxResalePrice: 75000,
@@ -50,6 +51,14 @@ describe('Event model', () => {
   it('requires name', async () => {
     const { name: _, ...noName } = validEvent;
     await expect(Event.create(noName)).rejects.toThrow();
+  });
+
+  it('requires location and trims whitespace', async () => {
+    const { location: _, ...noLocation } = validEvent;
+    await expect(Event.create(noLocation)).rejects.toThrow();
+
+    const trimmed = await Event.create({ ...validEvent, location: '  Tokyo Dome  ' });
+    expect(trimmed.location).toBe('Tokyo Dome');
   });
 
   it('requires organizerId', async () => {
