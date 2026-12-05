@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { ethers } from 'ethers';
 import { setupTestDb, teardownTestDb, clearTestDb } from '@/shared/models/__tests__/setup';
 import { Event } from '@/shared/models/event.model';
-import { UploadFile } from '@/shared/utils/ipfs';
+import { UploadFile, uploadJsonToIpfs } from '@/shared/utils/ipfs';
 import { blockchainService } from '@/shared/services/blockchain.service';
 import {
   createEventService,
@@ -44,6 +44,7 @@ describe('events.service', () => {
       const eventData = {
         name: 'ETHDenver 2026',
         description: 'The largest Web3 developer conference.',
+        location: 'Denver, CO',
         eventDate: new Date(Date.now() + 86400000),
         saleDeadline: new Date(Date.now() + 43200000),
         ticketPrice: 0.1,
@@ -57,6 +58,7 @@ describe('events.service', () => {
       expect(event._id).toBeDefined();
       expect(event.name).toBe('ETHDenver 2026');
       expect(event.description).toBe('The largest Web3 developer conference.');
+      expect(event.location).toBe('Denver, CO');
       expect(event.remainingQuota).toBe(1000);
       expect(event.status).toBe('active');
       expect(event.posterCID).toBe('QmExistingPosterCID');
@@ -74,8 +76,18 @@ describe('events.service', () => {
       const saved = await Event.findById(event._id);
       expect(saved).not.toBeNull();
       expect(saved?.organizerId.toString()).toBe(organizerId);
+      expect(saved?.location).toBe('Denver, CO');
       expect(saved?.onChainEventId).toBe(1);
       expect(saved?.onChainTxHash).toBe('0xmockCreateEventTx');
+
+      expect(uploadJsonToIpfs).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attributes: expect.arrayContaining([
+            { trait_type: 'Location', value: 'Denver, CO' },
+          ]),
+        }),
+        'metadata.json',
+      );
     });
 
     it('creates an event with posterFile supplied and pins both image and metadata to IPFS', async () => {
@@ -89,6 +101,7 @@ describe('events.service', () => {
       const eventData = {
         name: 'Devcon 2026',
         description: 'Ethereum builders gathering.',
+        location: 'Bangkok, Thailand',
         eventDate: new Date(Date.now() + 86400000),
         saleDeadline: new Date(Date.now() + 43200000),
         ticketPrice: 0.05,
@@ -120,6 +133,7 @@ describe('events.service', () => {
       const baseData = {
         name: 'Event 1',
         description: 'First event',
+        location: 'Singapore',
         eventDate: new Date(Date.now() + 86400000),
         saleDeadline: new Date(Date.now() + 43200000),
         ticketPrice: 0.1,
@@ -140,6 +154,7 @@ describe('events.service', () => {
       const eventData = {
         name: 'No Poster Event',
         description: 'Event without any poster image or CID.',
+        location: 'Berlin',
         eventDate: new Date(Date.now() + 86400000),
         saleDeadline: new Date(Date.now() + 43200000),
         ticketPrice: 0.05,
@@ -160,6 +175,7 @@ describe('events.service', () => {
       const baseData = {
         name: 'Failing Blockchain Event',
         description: 'Testing blockchain failure handling',
+        location: 'Tokyo',
         eventDate: new Date(Date.now() + 86400000),
         saleDeadline: new Date(Date.now() + 43200000),
         ticketPrice: 0.1,
@@ -191,6 +207,7 @@ describe('events.service', () => {
         organizerId,
         name: 'Solana Breakpoint',
         description: 'Solana ecosystem conference',
+        location: 'Singapore Marina Bay',
         eventDate: new Date(Date.now() + 86400000),
         ticketPrice: 1,
         maxResalePrice: 2,
@@ -206,6 +223,7 @@ describe('events.service', () => {
         organizerId,
         name: 'Optimism Governance Summit',
         description: 'L2 Scaling and governance meetup',
+        location: 'Jakarta Convention Center',
         eventDate: new Date(Date.now() + 2 * 86400000),
         ticketPrice: 0.5,
         maxResalePrice: 1,
@@ -221,6 +239,7 @@ describe('events.service', () => {
         organizerId,
         name: 'Arbitrum Hackathon',
         description: 'Build rollups on Arbitrum',
+        location: 'Seoul COEX',
         eventDate: new Date(Date.now() + 3 * 86400000),
         ticketPrice: 0.2,
         maxResalePrice: 0.4,
@@ -243,7 +262,7 @@ describe('events.service', () => {
       expect(result.pagination.totalPages).toBe(1);
     });
 
-    it('filters by search regex in event name or description', async () => {
+    it('filters by search regex in event name, description, or location', async () => {
       const resultByName = await getEventsService({
         page: 1,
         limit: 10,
@@ -261,6 +280,16 @@ describe('events.service', () => {
       });
       expect(resultByDesc.events.length).toBe(1);
       expect(resultByDesc.events[0].name).toBe('Solana Breakpoint');
+
+      const resultByLocation = await getEventsService({
+        page: 1,
+        limit: 10,
+        status: 'active',
+        search: 'Jakarta',
+      });
+      expect(resultByLocation.events.length).toBe(1);
+      expect(resultByLocation.events[0].name).toBe('Optimism Governance Summit');
+      expect(resultByLocation.events[0].location).toBe('Jakarta Convention Center');
     });
 
     it('filters by status: soldout', async () => {
@@ -294,6 +323,7 @@ describe('events.service', () => {
         organizerId,
         name: 'Single Event',
         description: 'Testing lookup by ID',
+        location: 'London Arena',
         eventDate: new Date(Date.now() + 86400000),
         ticketPrice: 0.1,
         maxResalePrice: 0.2,
@@ -308,6 +338,7 @@ describe('events.service', () => {
       const event = await getEventByIdService(created._id.toString());
       expect(event).toBeDefined();
       expect(event?.name).toBe('Single Event');
+      expect(event?.location).toBe('London Arena');
       expect(event?._id.toString()).toBe(created._id.toString());
     });
 

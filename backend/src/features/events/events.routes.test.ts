@@ -92,6 +92,7 @@ describe('Events API Endpoints (/api/events)', () => {
         .send({
           name: 'Unauthorized Event',
           description: 'Buyer trying to create event',
+          location: 'Jakarta',
           eventDate: new Date(Date.now() + 86400000).toISOString(),
           saleDeadline: new Date(Date.now() + 43200000).toISOString(),
           ticketPrice: 0.1,
@@ -104,10 +105,30 @@ describe('Events API Endpoints (/api/events)', () => {
       expect(res.body.success).toBe(false);
     });
 
+    it('returns 400 Bad Request when location is missing', async () => {
+      const res = await request(app)
+        .post('/api/events')
+        .set('Authorization', `Bearer ${organizerToken}`)
+        .send({
+          name: 'No Location Fest',
+          description: 'An event payload missing location.',
+          eventDate: new Date(Date.now() + 86400000).toISOString(),
+          saleDeadline: new Date(Date.now() + 43200000).toISOString(),
+          ticketPrice: 0.05,
+          maxResalePrice: 0.1,
+          totalCapacity: 100,
+          posterCID: 'QmPosterCID123',
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+    });
+
     it('returns 201 Created when authenticated as organizer with JSON posterCID payload', async () => {
       const payload = {
         name: 'Optimism DevCon 2026',
         description: 'Official developer conference for Optimism ecosystem.',
+        location: 'Jakarta Convention Center',
         eventDate: new Date(Date.now() + 86400000).toISOString(),
         saleDeadline: new Date(Date.now() + 43200000).toISOString(),
         ticketPrice: 0.05,
@@ -124,6 +145,7 @@ describe('Events API Endpoints (/api/events)', () => {
       expect(res.status).toBe(201);
       expect(res.body.success).toBe(true);
       expect(res.body.data.name).toBe('Optimism DevCon 2026');
+      expect(res.body.data.location).toBe('Jakarta Convention Center');
       expect(res.body.data.posterCID).toBe('QmPosterCID123');
       expect(res.body.data.metadataCID).toBe('QmMockMetadataCID');
     });
@@ -135,6 +157,7 @@ describe('Events API Endpoints (/api/events)', () => {
         .set('Authorization', `Bearer ${organizerToken}`)
         .field('name', 'ETHDenver 2026')
         .field('description', 'The largest Web3 developer conference.')
+        .field('location', 'Denver, CO')
         .field('eventDate', new Date(Date.now() + 86400000).toISOString())
         .field('saleDeadline', new Date(Date.now() + 43200000).toISOString())
         .field('ticketPrice', '0.08')
@@ -145,6 +168,7 @@ describe('Events API Endpoints (/api/events)', () => {
       expect(res.status).toBe(201);
       expect(res.body.success).toBe(true);
       expect(res.body.data.name).toBe('ETHDenver 2026');
+      expect(res.body.data.location).toBe('Denver, CO');
       expect(res.body.data.posterCID).toBe('QmMockPosterCID');
       expect(res.body.data.metadataCID).toBe('QmMockMetadataCID');
     });
@@ -156,6 +180,7 @@ describe('Events API Endpoints (/api/events)', () => {
         organizerId: new mongoose.Types.ObjectId(organizerId),
         name: 'Active Fest',
         description: 'Fun event for everyone with music and tech.',
+        location: 'Cyber Dome Stadium, Jakarta',
         eventDate: new Date(Date.now() + 86400000),
         ticketPrice: 0.01,
         maxResalePrice: 0.02,
@@ -173,6 +198,7 @@ describe('Events API Endpoints (/api/events)', () => {
       expect(Array.isArray(res.body.data.events)).toBe(true);
       expect(res.body.data.events.length).toBe(1);
       expect(res.body.data.events[0].name).toBe('Active Fest');
+      expect(res.body.data.events[0].location).toBe('Cyber Dome Stadium, Jakarta');
       expect(res.body.data.pagination).toMatchObject({
         total: 1,
         page: 1,
@@ -188,6 +214,7 @@ describe('Events API Endpoints (/api/events)', () => {
         organizerId: new mongoose.Types.ObjectId(organizerId),
         name: 'Single ID Event',
         description: 'Detailed description here for single event lookup.',
+        location: 'Grand Convention Center, Bali',
         eventDate: new Date(Date.now() + 86400000),
         ticketPrice: 0.01,
         maxResalePrice: 0.02,
@@ -203,6 +230,7 @@ describe('Events API Endpoints (/api/events)', () => {
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(res.body.data.name).toBe('Single ID Event');
+      expect(res.body.data.location).toBe('Grand Convention Center, Bali');
       expect(res.body.data._id).toBe(event._id.toString());
     });
 

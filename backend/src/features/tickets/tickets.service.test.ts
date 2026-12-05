@@ -8,6 +8,7 @@ import {
   fulfillResalePurchaseService,
   getResaleMarketplaceService,
   verifyTicketService,
+  getTicketHistoryService,
 } from './tickets.service';
 import { VerifyTicketPayload } from './tickets.validation';
 import { Event } from '@/shared/models/event.model';
@@ -67,6 +68,7 @@ describe('Ticket Purchase Service', () => {
       organizerId: new mongoose.Types.ObjectId(),
       name: 'Test Concert',
       description: 'A great concert',
+      location: 'Jakarta',
       eventDate: new Date(Date.now() + 86400000),
       ticketPrice: 0.05,
       maxResalePrice: 0.1,
@@ -679,6 +681,147 @@ describe('Ticket Purchase Service', () => {
 
       const ticket = await Ticket.findOne({ tokenId: '900' });
       expect(ticket?.isUsed).toBe(true);
+    });
+  });
+
+  describe('getTicketHistoryService', () => {
+    it('throws 404 when the ticket does not exist', async () => {
+      await Transaction.create({
+        txHash: 'pending_mint_0',
+        type: 'mint',
+        tokenId: '0',
+        fromWallet: ethers.ZeroAddress,
+        toWallet: buyerWallet,
+        price: 0.05,
+        timestamp: new Date('2026-09-01T10:00:00.000Z'),
+        status: 'PENDING_MINT',
+      });
+
+      await expect(getTicketHistoryService('0')).rejects.toMatchObject({
+        message: 'Ticket not found',
+        statusCode: 404,
+      });
+
+      await expect(getTicketHistoryService('999')).rejects.toMatchObject({
+        message: 'Ticket not found',
+        statusCode: 404,
+      });
+    });
+
+    it('returns chronological SUCCESS transactions for the token and excludes non-SUCCESS rows', async () => {
+      const event = await createTestEvent();
+      await Ticket.create({
+        tokenId: '42',
+        eventId: event._id,
+        ownerWallet: '0x3333333333333333333333333333333333333333',
+        tokenURI: 'ipfs://QmMeta42',
+        mintTxHash: '0xmint42',
+        lastTransferTxHash: '0xresell42',
+        blockNumber: 100,
+        isUsed: true,
+        usedAt: new Date('2026-09-04T12:00:00.000Z'),
+      });
+
+      await Transaction.create([
+        {
+          txHash: '0xredeem42',
+          type: 'redeem',
+          tokenId: '42',
+          fromWallet: '0x3333333333333333333333333333333333333333',
+          toWallet: ethers.ZeroAddress,
+          price: 0,
+          timestamp: new Date('2026-09-04T12:00:00.000Z'),
+          status: 'SUCCESS',
+        },
+        {
+          txHash: '0xmint42',
+          type: 'mint',
+          tokenId: '42',
+          fromWallet: ethers.ZeroAddress,
+          toWallet: '0x1111111111111111111111111111111111111111',
+          price: 0.05,
+          timestamp: new Date('2026-09-01T10:00:00.000Z'),
+          status: 'SUCCESS',
+        },
+        {
+          txHash: '0xresell42',
+          type: 'resell',
+          tokenId: '42',
+          fromWallet: '0x2222222222222222222222222222222222222222',
+          toWallet: '0x3333333333333333333333333333333333333333',
+          price: 0.08,
+          timestamp: new Date('2026-09-03T10:00:00.000Z'),
+          status: 'SUCCESS',
+        },
+        {
+          txHash: '0xtransfer42',
+          type: 'transfer',
+          tokenId: '42',
+          fromWallet: '0x1111111111111111111111111111111111111111',
+          toWallet: '0x2222222222222222222222222222222222222222',
+          price: 0,
+          timestamp: new Date('2026-09-02T10:00:00.000Z'),
+          status: 'SUCCESS',
+        },
+        {
+          txHash: '0xfailedRedeem42',
+          type: 'redeem',
+          tokenId: '42',
+          fromWallet: '0x3333333333333333333333333333333333333333',
+          toWallet: ethers.ZeroAddress,
+          price: 0,
+          timestamp: new Date('2026-09-03T15:00:00.000Z'),
+          status: 'FAILED',
+        },
+        {
+          txHash: '0xotherToken',
+          type: 'mint',
+          tokenId: '99',
+          fromWallet: ethers.ZeroAddress,
+          toWallet: buyerWallet,
+          price: 0.05,
+          timestamp: new Date('2026-09-01T09:00:00.000Z'),
+          status: 'SUCCESS',
+        },
+      ]);
+
+      const result = await getTicketHistoryService('42');
+
+      expect(result.tokenId).toBe('42');
+      expect(result.history).toHaveLength(4);
+      expect(result.history.map((item) => item.type)).toEqual([
+        'mint',
+        'transfer',
+        'resell',
+        'redeem',
+      ]);
+      expect(result.history[0]).toEqual({
+        txHash: '0xmint42',
+        type: 'mint',
+        fromWallet: ethers.ZeroAddress,
+        toWallet: '0x1111111111111111111111111111111111111111',
+        price: 0.05,
+        timestamp: new Date('2026-09-01T10:00:00.000Z'),
+      });
+      expect(result.history[2]).toMatchObject({
+        txHash: '0xresell42',
+        price: 0.08,
+      });
+    });
+
+    it('returns an empty history array when the ticket exists with no SUCCESS transactions', async () => {
+      const event = await createTestEvent();
+      await Ticket.create({
+        tokenId: '43',
+        eventId: event._id,
+        ownerWallet: buyerWallet,
+        tokenURI: 'ipfs://QmMeta43',
+        mintTxHash: '0xmint43',
+        blockNumber: 100,
+      });
+
+      const result = await getTicketHistoryService('43');
+      expect(result).toEqual({ tokenId: '43', history: [] });
     });
   });
 });
