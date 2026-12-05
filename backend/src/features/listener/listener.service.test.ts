@@ -586,3 +586,59 @@ describe('ListenerService.stop', () => {
     expect(mockProvider.destroy).toHaveBeenCalled();
   });
 });
+
+describe('ListenerService.tick (TASK-BE-14 admin resync)', () => {
+  function build(head: number) {
+    const service = new ListenerService();
+    const mockContract = { queryFilter: jest.fn().mockResolvedValue([]) };
+    (service as any).contract = mockContract;
+    (service as any).provider = { getBlockNumber: jest.fn().mockResolvedValue(head) };
+    return { service, mockContract, tick: () => (service as any).tick() as Promise<void> };
+  }
+
+  it('without a request, only runs the regular catch-up', async () => {
+    await SyncState.create({ lastProcessedBlock: 100 });
+    const { mockContract, tick } = build(110);
+    await tick();
+    expect(mockContract.queryFilter).toHaveBeenCalledTimes(3);
+    expect(mockContract.queryFilter).toHaveBeenCalledWith('TicketMinted', 101, 110);
+    expect((await SyncState.findOne({}))?.lastProcessedBlock).toBe(110);
+  });
+
+  it('replays from the requested block, clears the request, then catches up', async () => {
+    await SyncState.create({ lastProcessedBlock: 100, resyncFromBlock: 20 });
+    const { service, mockContract, tick } = build(110);
+    (service as any).lowestFailedBlock = 50;
+    await tick();
+    expect(mockContract.queryFilter).toHaveBeenCalledWith('TicketMinted', 20, 110);
+    const s = await SyncState.findOne({});
+    expect(s?.resyncFromBlock).toBeNull();
+    expect(s?.lastProcessedBlock).toBe(110);
+    // The replay covered the failed live event, so the checkpoint hold is released.
+    expect((service as any).lowestFailedBlock).toBe(Infinity);
+  });
+
+  it('keeps the request and the checkpoint when the replay fails midway', async () => {
+    await SyncState.create({ lastProcessedBlock: 2110, resyncFromBlock: 20 });
+    const { mockContract, tick } = build(2110);
+    mockContract.queryFilter.mockImplementation(async (_name: string, start: number) => {
+      if (start === 1020) throw new Error('rpc blip');
+      return [];
+    });
+    await expect(tick()).resolves.toBeUndefined();
+    const s = await SyncState.findOne({});
+    expect(s?.resyncFromBlock).toBe(20);
+    expect(s?.lastProcessedBlock).toBe(2110); // replay must not rewind the checkpoint to 1019
+  });
+
+  it('does not clear a newer request that arrived during the replay', async () => {
+    await SyncState.create({ lastProcessedBlock: 100, resyncFromBlock: 20 });
+    const { mockContract, tick } = build(100);
+    mockContract.queryFilter.mockImplementation(async () => {
+      await SyncState.updateOne({}, { resyncFromBlock: 5 });
+      return [];
+    });
+    await tick();
+    expect((await SyncState.findOne({}))?.resyncFromBlock).toBe(5);
+  });
+});

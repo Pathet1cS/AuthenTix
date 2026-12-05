@@ -141,10 +141,10 @@ AuthenTix/
 - [x] **TASK-BE-13: Organizer Analytics API** *(PRD §5 Organizer: "View event analytics"; no endpoint in §9)*
   - `GET /api/organizer/analytics` (`organizer`/`admin` only): the caller's events with tickets sold, remaining quota, revenue, attendance rate, and recent check-ins (`redeem` transactions).
 
-- [ ] **TASK-BE-14: Admin Monitoring API** *(PRD §5 Admin: "Monitor transactions", "Resolve synchronization failures"; no endpoint in §9)*
+- [x] **TASK-BE-14: Admin Monitoring API** *(PRD §5 Admin: "Monitor transactions", "Resolve synchronization failures"; no endpoint in §9)*
   - `GET /api/admin/transactions` (`admin` only): paginated transaction log, filterable by type and status (incl. `PENDING_MINT` / `FAILED`).
   - `GET /api/admin/sync-status`: listener `SyncState` (`lastProcessedBlock`, last update) vs. current chain head.
-  - Resync: the listener is a separate process, so "manual resync" means rewinding `SyncState.lastProcessedBlock` and restarting the listener. Decide the mechanism before building.
+  - Resync (decided): `POST /api/admin/sync/resync { fromBlock }` stores `SyncState.resyncFromBlock`; the running listener replays from it on a 30s tick, no restart.
 
 - [ ] **TASK-BE-15: Primary Purchase Payment** *(PRD FR-04 step 2: "Payment succeeds" before mint)*
   - Problem: `POST /api/tickets/purchase` mints without taking any payment; `ticketPrice` is only recorded.

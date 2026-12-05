@@ -6,6 +6,7 @@ import { authRouter } from '@/features/auth/auth.routes';
 import { eventsRouter } from '@/features/events/events.routes';
 import { ticketsRouter } from '@/features/tickets/tickets.routes';
 import { organizerRouter } from '@/features/organizer/organizer.routes';
+import { adminRouter } from '@/features/admin/admin.routes';
 import { errorHandler, AppError } from '@/shared/middleware/errorHandler';
 
 export const app = express();
@@ -33,6 +34,7 @@ app.use('/api/auth', authRouter);
 app.use('/api/events', eventsRouter);
 app.use('/api/tickets', ticketsRouter);
 app.use('/api/organizer', organizerRouter);
+app.use('/api/admin', adminRouter);
 
 app.use((_req, _res, next) => {
   const err: AppError = new Error('Route not found');

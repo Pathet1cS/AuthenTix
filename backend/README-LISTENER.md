@@ -15,6 +15,9 @@ Optimism Sepolia by:
    `TicketUsed` events emitted since the last checkpoint (`SyncState`
    collection).
 2. After catch-up, **subscribing** to the same three events in real time.
+3. Every 30s, a **tick** runs a pending admin resync request (see below) and
+   then a regular catch-up, so `lastProcessedBlock` stays near the chain head
+   even when no events fire.
 
 It is safe to run with zero or more Express API instances, and safe to
 restart at any time — all event handlers are idempotent.
@@ -47,7 +50,10 @@ run, and `npm run listener:watch` while actively developing handlers.
 
 ## Checking sync status
 
-Connect to MongoDB and inspect the singleton `SyncState` document:
+Admins can call `GET /api/admin/sync-status` (TASK-BE-14), which returns
+`{ lastProcessedBlock, lastSyncedAt, chainHead, blocksBehind, resyncFromBlock }`.
+Because the 30s tick rewrites the checkpoint, a `lastSyncedAt` older than about
+a minute means the listener is not running. Or connect to MongoDB and inspect the singleton `SyncState` document:
 
 ```js
 use authentix
@@ -67,10 +73,18 @@ Audit all synchronized on-chain activity via the `Transaction` collection:
 db.transactions.find({ tokenId: '123' }).sort({ timestamp: 1 })
 ```
 
+## Resyncing from a block (admin API)
+
+`POST /api/admin/sync/resync { "fromBlock": N }` (admin JWT) stores
+`SyncState.resyncFromBlock`. The running listener replays `N..head` on its next
+tick (within 30s) without moving the checkpoint, then clears the request.
+`N` is raised to `CONTRACT_DEPLOYMENT_BLOCK` if lower. If the replay fails, the
+request stays and is retried every tick; check the listener log for
+`[Listener] Tick failed`. Nothing happens if the listener process is down.
+
 ## Manually forcing a full re-sync
 
-There is no admin API for this yet (tracked as a future enhancement). To
-force a full historical replay:
+To force a full historical replay without the API:
 
 1. Stop the listener process.
 2. Delete the `SyncState` document: `db.syncstates.deleteMany({})`.
