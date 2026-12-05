@@ -9,6 +9,7 @@ import {
 export interface EventMetadataInput {
   name: string;
   description: string;
+  location: string;
   posterCID: string;
   eventDate: Date;
   saleDeadline: Date;
@@ -69,6 +70,7 @@ export function buildEventMetadata(input: EventMetadataInput): Erc721Metadata {
       { trait_type: 'Ticket Price', value: input.ticketPrice },
       { trait_type: 'Max Resale Price', value: input.maxResalePrice },
       { trait_type: 'Total Capacity', value: input.totalCapacity },
+      { trait_type: 'Location', value: input.location },
     ],
   };
 }

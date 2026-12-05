@@ -73,6 +73,10 @@ export class BlockchainService {
     return new ethers.JsonRpcProvider(env.RPC_URL);
   }
 
+  async getBlockNumber(): Promise<number> {
+    return this.provider.getBlockNumber();
+  }
+
   async registerEventOnChain(params: RegisterEventParams): Promise<{ txHash: string }> {
     const tx = await this.contract.createEvent(
       params.onChainEventId,

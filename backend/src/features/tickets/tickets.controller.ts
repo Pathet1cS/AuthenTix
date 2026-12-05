@@ -8,6 +8,7 @@ import {
   fulfillResalePurchaseService,
   getResaleMarketplaceService,
   verifyTicketService,
+  getTicketHistoryService,
 } from './tickets.service';
 import {
   createResaleListingSchema,
@@ -16,6 +17,7 @@ import {
   myTicketsQuerySchema,
   resaleMarketplaceQuerySchema,
   verifyTicketSchema,
+  ticketHistoryParamsSchema,
 } from './tickets.validation';
 import { sendSuccess } from '@/shared/utils/response';
 import { createError } from '@/shared/utils/appError';
@@ -182,6 +184,24 @@ export async function getResaleMarketplaceController(
     }
 
     const result = await getResaleMarketplaceService(parsed.data);
+    sendSuccess(res, result, 200);
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getTicketHistoryController(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const parsed = ticketHistoryParamsSchema.safeParse(req.params);
+    if (!parsed.success) {
+      throw createError(parsed.error.errors[0]?.message || 'Invalid token ID', 400);
+    }
+
+    const result = await getTicketHistoryService(parsed.data.tokenId);
     sendSuccess(res, result, 200);
   } catch (error) {
     next(error);

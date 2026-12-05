@@ -644,3 +644,33 @@ export async function verifyTicketService(
   }
 }
 
+export interface TicketHistoryItem {
+  txHash: string;
+  type: 'mint' | 'transfer' | 'resell' | 'redeem';
+  fromWallet: string;
+  toWallet: string;
+  price: number;
+  timestamp: Date;
+}
+
+export interface TicketHistoryResult {
+  tokenId: string;
+  history: TicketHistoryItem[];
+}
+
+export async function getTicketHistoryService(
+  tokenId: string,
+): Promise<TicketHistoryResult> {
+  const ticket = await Ticket.findOne({ tokenId }).select('tokenId').lean();
+  if (!ticket) {
+    throw createError('Ticket not found', 404);
+  }
+
+  const history = await Transaction.find({ tokenId, status: 'SUCCESS' })
+    .select('txHash type fromWallet toWallet price timestamp -_id')
+    .sort({ timestamp: 1, createdAt: 1 })
+    .lean<TicketHistoryItem[]>();
+
+  return { tokenId, history };
+}
+

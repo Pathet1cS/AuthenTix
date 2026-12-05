@@ -130,21 +130,21 @@ AuthenTix/
   - Implement rate limiting middleware (100 requests per minute per IP/user).
   - Implement CORS, Helmet, and input validation for all endpoints.
 
-- [ ] **TASK-BE-11: Event Location Field** *(PRD FR-02: "Location")*
+- [x] **TASK-BE-11: Event Location Field** *(PRD FR-02: "Location")*
   - Add `location` to the `Event` model, `createEventBodySchema`, and the ERC-721 metadata attributes.
   - Return it from `GET /api/events` and `GET /api/events/:id`.
   - Not in PRD (UI-only, decide before wiring): `category`, organizer display name, USD price.
 
-- [ ] **TASK-BE-12: Ticket Ownership History API** *(supports TASK-FE-04 provenance view; not in PRD §9)*
+- [x] **TASK-BE-12: Ticket Ownership History API** *(supports TASK-FE-04 provenance view; not in PRD §9)*
   - `GET /api/tickets/:tokenId/history`: chronological `Transaction` rows for the token (`mint`, `transfer`, `resell`, `redeem`) with `txHash`, wallets, price, timestamp.
 
-- [ ] **TASK-BE-13: Organizer Analytics API** *(PRD §5 Organizer: "View event analytics"; no endpoint in §9)*
+- [x] **TASK-BE-13: Organizer Analytics API** *(PRD §5 Organizer: "View event analytics"; no endpoint in §9)*
   - `GET /api/organizer/analytics` (`organizer`/`admin` only): the caller's events with tickets sold, remaining quota, revenue, attendance rate, and recent check-ins (`redeem` transactions).
 
-- [ ] **TASK-BE-14: Admin Monitoring API** *(PRD §5 Admin: "Monitor transactions", "Resolve synchronization failures"; no endpoint in §9)*
+- [x] **TASK-BE-14: Admin Monitoring API** *(PRD §5 Admin: "Monitor transactions", "Resolve synchronization failures"; no endpoint in §9)*
   - `GET /api/admin/transactions` (`admin` only): paginated transaction log, filterable by type and status (incl. `PENDING_MINT` / `FAILED`).
   - `GET /api/admin/sync-status`: listener `SyncState` (`lastProcessedBlock`, last update) vs. current chain head.
-  - Resync: the listener is a separate process, so "manual resync" means rewinding `SyncState.lastProcessedBlock` and restarting the listener. Decide the mechanism before building.
+  - Resync (decided): `POST /api/admin/sync/resync { fromBlock }` stores `SyncState.resyncFromBlock`; the running listener replays from it on a 30s tick, no restart.
 
 - [x] **TASK-BE-15: Primary Purchase Payment** *(PRD FR-04 step 2: "Payment succeeds" before mint)*
   - Problem: `POST /api/tickets/purchase` mints without taking any payment; `ticketPrice` is only recorded.

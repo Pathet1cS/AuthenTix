@@ -7,6 +7,7 @@ import {
   fulfillResalePurchaseController,
   getResaleMarketplaceController,
   verifyTicketController,
+  getTicketHistoryController,
 } from './tickets.controller';
 import { authenticateJWT } from '@/shared/middleware/authenticateJWT';
 import { authorizeRole } from '@/shared/middleware/authorizeRole';
@@ -34,4 +35,7 @@ ticketsRouter.get('/resale', getResaleMarketplaceController);
 ticketsRouter.post('/resell/purchase', authenticateJWT, fulfillResalePurchaseController);
 ticketsRouter.post('/resell', authenticateJWT, createResaleListingController);
 ticketsRouter.delete('/resell/:tokenId', authenticateJWT, cancelResaleListingController);
+
+// Ticket ownership / provenance history (TASK-BE-12) - Public endpoint
+ticketsRouter.get('/:tokenId/history', getTicketHistoryController);
 

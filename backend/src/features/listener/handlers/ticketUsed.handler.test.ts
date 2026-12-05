@@ -35,6 +35,7 @@ describe('handleTicketUsed', () => {
       onChainEventId: 1,
       name: 'Test Event',
       description: 'Test Description',
+      location: 'Jakarta',
       eventDate: new Date('2026-12-01'),
       ticketPrice: 0.05,
       maxResalePrice: 0.075,
