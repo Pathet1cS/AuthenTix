@@ -6,7 +6,7 @@ jest.mock('@/config/env', () => ({
   },
 }));
 
-import { withRetry, BlockchainService, blockchainService } from './blockchain.service';
+import { withRetry, BlockchainService, blockchainService, TxOutcomeUnknownError } from './blockchain.service';
 import { ethers } from 'ethers';
 
 describe('Blockchain Service & withRetry', () => {
@@ -38,147 +38,233 @@ describe('Blockchain Service & withRetry', () => {
   });
 
   describe('BlockchainService contract calls', () => {
+    const CONTRACT = '0x1111111111111111111111111111111111111111';
+    const OTHER = '0x2222222222222222222222222222222222222222';
     let mockContract: any;
+    let mockSigner: any;
+    let mockProvider: any;
     let service: BlockchainService;
 
+    // Each nonce signs to distinct raw bytes, so hashes show which signature was sent.
+    const rawFor = (nonce: number) => '0x' + nonce.toString(16).padStart(8, '0');
+    const hashFor = (nonce: number) => ethers.keccak256(rawFor(nonce));
+    const callException = (reason: string) => Object.assign(new Error(reason), { code: 'CALL_EXCEPTION', reason });
+
     beforeEach(() => {
+      mockProvider = {
+        broadcastTransaction: jest.fn().mockResolvedValue({}),
+        getTransaction: jest.fn().mockResolvedValue(null),
+        getTransactionReceipt: jest.fn().mockResolvedValue({ status: 1, blockNumber: 999, logs: [] }),
+      };
+      mockSigner = {
+        provider: mockProvider,
+        estimateGas: jest.fn().mockResolvedValue(100000n),
+        getNonce: jest.fn().mockResolvedValue(7),
+        populateTransaction: jest.fn(async (tx: any) => tx),
+        signTransaction: jest.fn(async (tx: any) => rawFor(tx.nonce)),
+      };
       mockContract = {
-        createEvent: jest.fn(),
-        mintTicket: jest.fn(),
+        target: CONTRACT,
+        runner: mockSigner,
+        getFunction: jest.fn((name: string) => ({
+          populateTransaction: jest.fn(async (...args: unknown[]) => ({ to: CONTRACT, data: name, args })),
+        })),
         ownerOf: jest.fn(),
-        markUsed: jest.fn(),
         interface: {
           parseLog: jest.fn(),
         },
       };
 
-      service = new BlockchainService(mockContract);
+      service = new BlockchainService(mockContract, { retryDelayMs: 1, receiptPollMs: 1, receiptTimeoutMs: 20 });
     });
 
-    it('should call contract.createEvent and return txHash', async () => {
-      mockContract.createEvent.mockResolvedValue({
-        hash: '0xcreateEventTxHash',
-        wait: jest.fn().mockResolvedValue({ status: 1 }),
-      });
+    const mintParams = {
+      buyerWallet: '0x1234567890123456789012345678901234567890',
+      onChainEventId: 1,
+      metadataURI: 'ipfs://QmMetadata',
+    };
+    const ticketMintedLog = (tokenId: bigint) => ({
+      name: 'TicketMinted',
+      args: { tokenId, eventId: 1n, owner: mintParams.buyerWallet, tokenURI: mintParams.metadataURI },
+    });
 
+    it('registerEventOnChain sends createEvent and returns the signed tx hash', async () => {
       const res = await service.registerEventOnChain({
         onChainEventId: 1,
         maxResalePrice: ethers.parseEther('0.05'),
-        saleDeadline: Math.floor(Date.now() / 1000) + 3600,
+        saleDeadline: 1700000000,
         totalCapacity: 100,
       });
 
-      expect(res.txHash).toBe('0xcreateEventTxHash');
-      expect(mockContract.createEvent).toHaveBeenCalledWith(
-        1,
-        ethers.parseEther('0.05'),
-        expect.any(Number),
-        100,
-      );
+      expect(res.txHash).toBe(hashFor(7));
+      expect(mockContract.getFunction).toHaveBeenCalledWith('createEvent');
+      expect(mockProvider.broadcastTransaction).toHaveBeenCalledWith(rawFor(7));
+      expect(mockProvider.getTransactionReceipt).toHaveBeenCalledWith(hashFor(7));
     });
 
-    it('should throw if createEvent transaction reverts', async () => {
-      mockContract.createEvent.mockResolvedValue({
-        hash: '0xfailedCreateEventTx',
-        wait: jest.fn().mockResolvedValue({ status: 0 }),
-      });
-
+    it('registerEventOnChain throws if the transaction reverts', async () => {
+      mockProvider.getTransactionReceipt.mockResolvedValue({ status: 0 });
       await expect(
         service.registerEventOnChain({
           onChainEventId: 1,
           maxResalePrice: ethers.parseEther('0.05'),
-          saleDeadline: Math.floor(Date.now() / 1000) + 3600,
+          saleDeadline: 1700000000,
           totalCapacity: 100,
         }),
       ).rejects.toThrow('Failed to register event on-chain: transaction reverted');
     });
 
-    it('should call contract.mintTicket, parse TicketMinted event and return tokenId and txHash', async () => {
-      const mockReceipt = {
+    it('mintTicketOnChain returns the tokenId from our contract\'s TicketMinted log only', async () => {
+      mockProvider.getTransactionReceipt.mockResolvedValue({
         status: 1,
-        hash: '0xmintTxHash',
         blockNumber: 123456,
         logs: [
-          {
-            topics: ['0xtopic'],
-            data: '0xdata',
-          },
+          { address: OTHER, topics: ['0xfake'], data: '0x' },
+          { address: CONTRACT.toUpperCase().replace('0X', '0x'), topics: ['0xreal'], data: '0x' },
         ],
-      };
-
-      mockContract.mintTicket.mockResolvedValue({
-        hash: '0xmintTxHash',
-        wait: jest.fn().mockResolvedValue(mockReceipt),
       });
+      mockContract.interface.parseLog.mockImplementation(({ topics }: any) =>
+        topics[0] === '0xfake' ? ticketMintedLog(999n) : ticketMintedLog(42n),
+      );
 
-      mockContract.interface.parseLog.mockReturnValue({
-        name: 'TicketMinted',
-        args: {
-          tokenId: 42n,
-          eventId: 1n,
-          owner: '0x1234567890123456789012345678901234567890',
-          tokenURI: 'ipfs://QmMetadata',
-        },
+      const res = await service.mintTicketOnChain(mintParams);
+
+      expect(res).toEqual({ tokenId: '42', txHash: hashFor(7), blockNumber: 123456 });
+      expect(mockContract.interface.parseLog).toHaveBeenCalledTimes(1);
+    });
+
+    it('mintTicketOnChain throws if the transaction reverts', async () => {
+      mockProvider.getTransactionReceipt.mockResolvedValue({ status: 0, logs: [] });
+      await expect(service.mintTicketOnChain(mintParams)).rejects.toThrow('Transaction reverted on-chain');
+    });
+
+    it('mintTicketOnChain throws if TicketMinted is not in the receipt', async () => {
+      mockProvider.getTransactionReceipt.mockResolvedValue({
+        status: 1,
+        blockNumber: 1,
+        logs: [{ address: CONTRACT, topics: ['0x'], data: '0x' }],
       });
-
-      const res = await service.mintTicketOnChain({
-        buyerWallet: '0x1234567890123456789012345678901234567890',
-        onChainEventId: 1,
-        metadataURI: 'ipfs://QmMetadata',
-      });
-
-      expect(res.tokenId).toBe('42');
-      expect(res.txHash).toBe('0xmintTxHash');
-      expect(res.blockNumber).toBe(123456);
-      expect(mockContract.mintTicket).toHaveBeenCalledWith(
-        '0x1234567890123456789012345678901234567890',
-        1,
-        'ipfs://QmMetadata',
+      mockContract.interface.parseLog.mockReturnValue(null);
+      await expect(service.mintTicketOnChain(mintParams)).rejects.toThrow(
+        'TicketMinted event not found in transaction logs',
       );
     });
 
-    it('should throw if transaction reverts', async () => {
-      mockContract.mintTicket.mockResolvedValue({
-        hash: '0xfailedTx',
-        wait: jest.fn().mockResolvedValue({ status: 0 }),
+    describe('relayer send path (AUDIT-05)', () => {
+      it('a failed receipt wait is reported with the real hash and never re-sent', async () => {
+        mockProvider.getTransactionReceipt.mockRejectedValue(new Error('socket hang up'));
+
+        const error = await service.mintTicketOnChain(mintParams).catch((e) => e);
+
+        expect(error).toBeInstanceOf(TxOutcomeUnknownError);
+        expect(error.txHash).toBe(hashFor(7));
+        expect(mockSigner.signTransaction).toHaveBeenCalledTimes(1);
+        expect(mockProvider.broadcastTransaction).toHaveBeenCalledTimes(1);
       });
 
-      await expect(
-        service.mintTicketOnChain({
-          buyerWallet: '0x1234567890123456789012345678901234567890',
+      it('keeps polling through RPC errors until the receipt appears', async () => {
+        mockProvider.getTransactionReceipt
+          .mockRejectedValueOnce(new Error('socket hang up'))
+          .mockResolvedValueOnce(null)
+          .mockResolvedValue({ status: 1, blockNumber: 3, logs: [] });
+
+        await expect(
+          service.registerEventOnChain({ onChainEventId: 1, maxResalePrice: 1n, saleDeadline: 1, totalCapacity: 1 }),
+        ).resolves.toEqual({ txHash: hashFor(7) });
+        expect(mockProvider.getTransactionReceipt).toHaveBeenCalledTimes(3);
+      });
+
+      it('a receipt timeout is an unknown outcome too', async () => {
+        mockProvider.getTransactionReceipt.mockResolvedValue(null);
+        await expect(service.mintTicketOnChain(mintParams)).rejects.toBeInstanceOf(TxOutcomeUnknownError);
+      });
+
+      it('a broadcast network error re-sends the same signed bytes, not a new transaction', async () => {
+        mockProvider.broadcastTransaction
+          .mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'TIMEOUT' }))
+          .mockResolvedValueOnce({});
+        mockProvider.getTransactionReceipt.mockResolvedValue({
+          status: 1,
+          blockNumber: 5,
+          logs: [{ address: CONTRACT, topics: ['0x'], data: '0x' }],
+        });
+        mockContract.interface.parseLog.mockReturnValue(ticketMintedLog(1n));
+
+        const res = await service.mintTicketOnChain(mintParams);
+
+        expect(res.txHash).toBe(hashFor(7));
+        expect(mockSigner.signTransaction).toHaveBeenCalledTimes(1);
+        expect(mockProvider.broadcastTransaction).toHaveBeenNthCalledWith(2, rawFor(7));
+      });
+
+      it('"already known" from a re-broadcast counts as sent', async () => {
+        mockProvider.broadcastTransaction.mockRejectedValueOnce(new Error('already known'));
+        await service.registerEventOnChain({
           onChainEventId: 1,
-          metadataURI: 'ipfs://QmMetadata',
-        }),
-      ).rejects.toThrow('Transaction reverted on-chain');
+          maxResalePrice: 1n,
+          saleDeadline: 1,
+          totalCapacity: 1,
+        });
+        expect(mockProvider.broadcastTransaction).toHaveBeenCalledTimes(1);
+        expect(mockProvider.getTransactionReceipt).toHaveBeenCalledWith(hashFor(7));
+      });
+
+      it('repeated ambiguous broadcast errors end as unknown without signing again', async () => {
+        mockProvider.broadcastTransaction.mockRejectedValue(Object.assign(new Error('bad gateway'), { code: 'SERVER_ERROR' }));
+
+        const error = await service.mintTicketOnChain(mintParams).catch((e) => e);
+
+        expect(error).toBeInstanceOf(TxOutcomeUnknownError);
+        expect(error.txHash).toBe(hashFor(7));
+        expect(mockSigner.signTransaction).toHaveBeenCalledTimes(1);
+        expect(mockProvider.getTransactionReceipt).not.toHaveBeenCalled();
+      });
+
+      it('a clear node rejection is rebuilt with a fresh nonce from the node', async () => {
+        mockProvider.broadcastTransaction
+          .mockRejectedValueOnce(Object.assign(new Error('nonce too low'), { code: 'NONCE_EXPIRED' }))
+          .mockResolvedValueOnce({});
+        mockSigner.getNonce.mockResolvedValueOnce(7).mockResolvedValueOnce(9);
+
+        await service.registerEventOnChain({ onChainEventId: 1, maxResalePrice: 1n, saleDeadline: 1, totalCapacity: 1 });
+
+        expect(mockSigner.getNonce).toHaveBeenCalledTimes(2);
+        expect(mockProvider.broadcastTransaction).toHaveBeenLastCalledWith(rawFor(9));
+        expect(mockProvider.getTransactionReceipt).toHaveBeenCalledWith(hashFor(9));
+      });
+
+      it('a revert in gas estimation is not retried and takes no nonce', async () => {
+        mockSigner.estimateGas.mockRejectedValueOnce(callException('Event sold out'));
+
+        await expect(service.mintTicketOnChain(mintParams)).rejects.toThrow('Event sold out');
+        expect(mockSigner.estimateGas).toHaveBeenCalledTimes(1);
+        expect(mockSigner.getNonce).not.toHaveBeenCalled();
+      });
     });
 
-    it('should throw if TicketMinted event is not found in receipt logs', async () => {
-      const mockReceipt = {
-        status: 1,
-        hash: '0xmintTxHash',
-        blockNumber: 123456,
-        logs: [
-          {
-            topics: ['0xtopic'],
-            data: '0xdata',
-          },
-        ],
-      };
+    describe('relayer nonces (AUDIT-06)', () => {
+      it('parallel sends get consecutive nonces from one node read', async () => {
+        const params = { onChainEventId: 1, maxResalePrice: 1n, saleDeadline: 1, totalCapacity: 1 };
+        const results = await Promise.all([
+          service.registerEventOnChain(params),
+          service.registerEventOnChain(params),
+          service.registerEventOnChain(params),
+        ]);
 
-      mockContract.mintTicket.mockResolvedValue({
-        hash: '0xmintTxHash',
-        wait: jest.fn().mockResolvedValue(mockReceipt),
+        expect(results.map((r) => r.txHash).sort()).toEqual([hashFor(7), hashFor(8), hashFor(9)].sort());
+        expect(mockSigner.getNonce).toHaveBeenCalledTimes(1);
+        expect(mockSigner.getNonce).toHaveBeenCalledWith('pending');
       });
 
-      mockContract.interface.parseLog.mockReturnValue(null);
+      it('a failed signing resets the counter so no nonce gap is left', async () => {
+        mockSigner.signTransaction.mockRejectedValueOnce(new Error('hsm unavailable'));
+        mockSigner.getNonce.mockResolvedValueOnce(7).mockResolvedValueOnce(7);
 
-      await expect(
-        service.mintTicketOnChain({
-          buyerWallet: '0x1234567890123456789012345678901234567890',
-          onChainEventId: 1,
-          metadataURI: 'ipfs://QmMetadata',
-        }),
-      ).rejects.toThrow('TicketMinted event not found in transaction logs');
+        await service.registerEventOnChain({ onChainEventId: 1, maxResalePrice: 1n, saleDeadline: 1, totalCapacity: 1 });
+
+        expect(mockSigner.getNonce).toHaveBeenCalledTimes(2);
+        expect(mockProvider.broadcastTransaction).toHaveBeenCalledWith(rawFor(7));
+      });
     });
 
     describe('ownerOfOnChain', () => {
@@ -201,31 +287,21 @@ describe('Blockchain Service & withRetry', () => {
     });
 
     describe('markUsedOnChain', () => {
-      it('should call contract.markUsed and return txHash and blockNumber', async () => {
-        mockContract.markUsed.mockResolvedValue({
-          hash: '0xmarkUsedTxHash',
-          wait: jest.fn().mockResolvedValue({ status: 1, blockNumber: 999 }),
-        });
-
+      it('sends markUsed and returns txHash and blockNumber', async () => {
         const res = await service.markUsedOnChain('1');
 
-        expect(res).toEqual({ txHash: '0xmarkUsedTxHash', blockNumber: 999, alreadyUsed: false });
-        expect(mockContract.markUsed).toHaveBeenCalledWith('1');
+        expect(res).toEqual({ txHash: hashFor(7), blockNumber: 999, alreadyUsed: false });
+        expect(mockContract.getFunction).toHaveBeenCalledWith('markUsed');
       });
 
       it('should throw 500 if the transaction reverts', async () => {
-        mockContract.markUsed.mockResolvedValue({
-          hash: '0xfailedMarkUsedTx',
-          wait: jest.fn().mockResolvedValue({ status: 0 }),
-        });
+        mockProvider.getTransactionReceipt.mockResolvedValue({ status: 0 });
 
-        await expect(service.markUsedOnChain('1')).rejects.toThrow(
-          'Transaction reverted on-chain',
-        );
+        await expect(service.markUsedOnChain('1')).rejects.toThrow('Transaction reverted on-chain');
       });
 
       it('should treat an on-chain "Ticket already used" revert as idempotent success', async () => {
-        mockContract.markUsed.mockRejectedValue({ reason: 'Ticket already used' });
+        mockSigner.estimateGas.mockRejectedValue(callException('Ticket already used'));
 
         const res = await service.markUsedOnChain('1');
 
@@ -233,11 +309,15 @@ describe('Blockchain Service & withRetry', () => {
       });
 
       it('should throw 500 for any other submission failure', async () => {
-        mockContract.markUsed.mockRejectedValue(new Error('network error'));
+        mockSigner.estimateGas.mockRejectedValue(new Error('network error'));
 
-        await expect(service.markUsedOnChain('1')).rejects.toThrow(
-          'Failed to submit redemption transaction',
-        );
+        await expect(service.markUsedOnChain('1')).rejects.toThrow('Failed to submit redemption transaction');
+      });
+
+      it('passes an unknown outcome through with its hash', async () => {
+        mockProvider.getTransactionReceipt.mockRejectedValue(new Error('timeout'));
+
+        await expect(service.markUsedOnChain('1')).rejects.toBeInstanceOf(TxOutcomeUnknownError);
       });
     });
 
@@ -263,7 +343,7 @@ describe('Blockchain Service & withRetry', () => {
           mockProvider.getTransactionReceipt.mockResolvedValue({
             status: 1,
             blockNumber: 54321,
-            logs: [{ topics: ['0xtopic'], data: '0xdata' }],
+            logs: [{ address: CONTRACT, topics: ['0xtopic'], data: '0xdata' }],
           });
 
           mockContract.interface.parseLog.mockReturnValue({
@@ -303,7 +383,7 @@ describe('Blockchain Service & withRetry', () => {
           mockProvider.getTransactionReceipt.mockResolvedValue({
             status: 1,
             blockNumber: 54321,
-            logs: [{ topics: ['0xtopic'], data: '0xdata' }],
+            logs: [{ address: CONTRACT, topics: ['0xtopic'], data: '0xdata' }],
           });
 
           mockContract.interface.parseLog.mockReturnValue({
@@ -329,7 +409,7 @@ describe('Blockchain Service & withRetry', () => {
           mockProvider.getTransactionReceipt.mockResolvedValue({
             status: 1,
             blockNumber: 54321,
-            logs: [{ topics: ['0xtopic'], data: '0xdata' }],
+            logs: [{ address: CONTRACT, topics: ['0xtopic'], data: '0xdata' }],
           });
 
           mockContract.interface.parseLog.mockReturnValue(null);
@@ -350,7 +430,7 @@ describe('Blockchain Service & withRetry', () => {
           mockProvider.getTransactionReceipt.mockResolvedValue({
             status: 1,
             blockNumber: 54322,
-            logs: [{ topics: ['0xtopic'], data: '0xdata' }],
+            logs: [{ address: CONTRACT, topics: ['0xtopic'], data: '0xdata' }],
           });
 
           mockContract.interface.parseLog.mockReturnValue({
@@ -374,7 +454,7 @@ describe('Blockchain Service & withRetry', () => {
           mockProvider.getTransactionReceipt.mockResolvedValue({
             status: 1,
             blockNumber: 54322,
-            logs: [{ topics: ['0xtopic'], data: '0xdata' }],
+            logs: [{ address: CONTRACT, topics: ['0xtopic'], data: '0xdata' }],
           });
 
           mockContract.interface.parseLog.mockReturnValue({
@@ -401,8 +481,8 @@ describe('Blockchain Service & withRetry', () => {
             status: 1,
             blockNumber: 54323,
             logs: [
-              { topics: ['0xtopic1'], data: '0xdata1' },
-              { topics: ['0xtopic2'], data: '0xdata2' },
+              { address: CONTRACT, topics: ['0xtopic1'], data: '0xdata1' },
+              { address: CONTRACT, topics: ['0xtopic2'], data: '0xdata2' },
             ],
           });
 
@@ -440,7 +520,7 @@ describe('Blockchain Service & withRetry', () => {
           mockProvider.getTransactionReceipt.mockResolvedValue({
             status: 1,
             blockNumber: 54323,
-            logs: [{ topics: ['0xtopic1'], data: '0xdata1' }],
+            logs: [{ address: CONTRACT, topics: ['0xtopic1'], data: '0xdata1' }],
           });
 
           mockContract.interface.parseLog.mockReturnValue({
@@ -460,6 +540,62 @@ describe('Blockchain Service & withRetry', () => {
               buyerWallet: '0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc',
             }),
           ).rejects.toThrow('ListingSold event not found or parameters do not match');
+        });
+      });
+
+
+      describe('logs from other contracts (AUDIT-03)', () => {
+        it('ignores a matching ListingSold emitted by another contract', async () => {
+          mockProvider.getTransactionReceipt.mockResolvedValue({
+            status: 1,
+            blockNumber: 1,
+            logs: [{ address: OTHER, topics: ['0xtopic1'], data: '0xdata1' }],
+          });
+          mockContract.interface.parseLog.mockReturnValue({
+            name: 'ListingSold',
+            args: {
+              tokenId: BigInt(1),
+              seller: '0x70997970c51812dc3a010c7d01b50e0d17dc79c8',
+              buyer: '0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc',
+              price: ethers.parseEther('0.06'),
+            },
+          });
+
+          await expect(
+            service.verifyListingSoldOnChain({
+              txHash: '0xfakeTx',
+              tokenId: '1',
+              buyerWallet: '0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc',
+            }),
+          ).rejects.toMatchObject({ statusCode: 502 });
+          expect(mockContract.interface.parseLog).not.toHaveBeenCalled();
+        });
+
+        it('ignores ListingCreated and ListingCancelled from another contract', async () => {
+          mockProvider.getTransactionReceipt.mockResolvedValue({
+            status: 1,
+            blockNumber: 1,
+            logs: [{ address: OTHER, topics: ['0xtopic'], data: '0xdata' }],
+          });
+          mockContract.interface.parseLog.mockReturnValue({
+            name: 'ListingCreated',
+            args: { tokenId: 1n, seller: '0x70997970c51812dc3a010c7d01b50e0d17dc79c8', price: 1n },
+          });
+          await expect(
+            service.verifyListingCreatedOnChain({
+              txHash: '0x1',
+              tokenId: '1',
+              sellerWallet: '0x70997970c51812dc3a010c7d01b50e0d17dc79c8',
+              expectedPriceWei: 1n,
+            }),
+          ).rejects.toMatchObject({ statusCode: 502 });
+          await expect(
+            service.verifyListingCancelledOnChain({
+              txHash: '0x1',
+              tokenId: '1',
+              sellerWallet: '0x70997970c51812dc3a010c7d01b50e0d17dc79c8',
+            }),
+          ).rejects.toMatchObject({ statusCode: 502 });
         });
       });
 

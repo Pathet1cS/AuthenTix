@@ -1,6 +1,9 @@
 import { ethers } from 'ethers';
 import { env } from '@/config/env';
 import { createError } from '@/shared/utils/appError';
+import { TxOutcomeUnknownError, isTxOutcomeUnknown } from './txOutcome';
+
+export { TxOutcomeUnknownError, isTxOutcomeUnknown };
 
 export const EVENT_TICKET_NFT_ABI = [
   'function createEvent(uint256 eventId, uint256 maxResalePrice, uint256 saleDeadline, uint256 totalSupply) external',
@@ -48,13 +51,67 @@ export interface MintTicketParams {
   metadataURI: string;
 }
 
+const SEND_ATTEMPTS = 3;
+
+// The node refused the transaction, so it can never be mined.
+const REJECTION_CODES = new Set(['INSUFFICIENT_FUNDS', 'NONCE_EXPIRED', 'REPLACEMENT_UNDERPRICED']);
+
+function errorText(error: any): string {
+  return [error?.shortMessage, error?.message, error?.info?.error?.message]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+}
+
+function isAlreadyKnown(error: unknown): boolean {
+  return /already known|already imported|known transaction/.test(errorText(error));
+}
+
+/**
+ * Hands out relayer nonces in order, so parallel requests never sign two
+ * transactions with the same nonce (AUDIT-06).
+ *
+ * shortcut: the counter lives in this process. It only holds while one backend
+ * instance sends from the relayer wallet; a second instance needs a shared nonce store.
+ */
+class RelayerNonceManager {
+  private next: number | null = null;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  allocate(signer: ethers.Signer): Promise<number> {
+    const result = this.queue.then(async () => {
+      if (this.next === null) {
+        this.next = await signer.getNonce('pending');
+      }
+      return this.next++;
+    });
+    this.queue = result.catch(() => undefined);
+    return result;
+  }
+
+  /** Re-read the nonce from the node on the next send, closing any gap left by a failed send. */
+  reset(): void {
+    this.next = null;
+  }
+}
+
 export class BlockchainService {
   private _contract?: ethers.Contract;
+  private readonly nonces = new RelayerNonceManager();
+  private readonly retryDelayMs: number;
+  private readonly receiptPollMs: number;
+  private readonly receiptTimeoutMs: number;
 
-  constructor(customContract?: ethers.Contract) {
+  constructor(
+    customContract?: ethers.Contract,
+    options: { retryDelayMs?: number; receiptPollMs?: number; receiptTimeoutMs?: number } = {},
+  ) {
     if (customContract) {
       this._contract = customContract;
     }
+    this.retryDelayMs = options.retryDelayMs ?? 500;
+    this.receiptPollMs = options.receiptPollMs ?? 1_000;
+    this.receiptTimeoutMs = options.receiptTimeoutMs ?? 60_000;
   }
 
   private get contract(): ethers.Contract {
@@ -73,67 +130,183 @@ export class BlockchainService {
     return new ethers.JsonRpcProvider(env.RPC_URL);
   }
 
+  private get contractAddress(): string {
+    const target = (this.contract as any).target;
+    return (typeof target === 'string' ? target : env.CONTRACT_ADDRESS).toLowerCase();
+  }
+
+  private sleep(attempt: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, this.retryDelayMs * attempt));
+  }
+
   async getBlockNumber(): Promise<number> {
     return this.provider.getBlockNumber();
   }
 
+  /**
+   * Sends a relayer transaction and waits for it once (AUDIT-05).
+   *
+   * The transaction is signed once and only that signed copy is re-broadcast, so a
+   * retry can never put a second mint on-chain. Building and signing is retried
+   * freely (nothing has left the process yet); a broadcast the node clearly refused
+   * is rebuilt with a fresh nonce; anything else that may have reached the network
+   * ends in TxOutcomeUnknownError with the real hash.
+   */
+  private async sendContractTx(
+    method: string,
+    args: unknown[],
+  ): Promise<{ txHash: string; receipt: ethers.TransactionReceipt }> {
+    const signer = this.contract.runner as ethers.Signer;
+    let txHash = '';
+
+    for (let attempt = 1; ; attempt++) {
+      let raw: string;
+      try {
+        const unsigned = await this.contract.getFunction(method).populateTransaction(...args);
+        // A revert surfaces here, before a nonce is taken.
+        const gasLimit = await signer.estimateGas(unsigned);
+        const nonce = await this.nonces.allocate(signer);
+        try {
+          raw = await signer.signTransaction(
+            await signer.populateTransaction({ ...unsigned, gasLimit, nonce }),
+          );
+        } catch (error) {
+          this.nonces.reset();
+          throw error;
+        }
+      } catch (error: any) {
+        if (error?.code === 'CALL_EXCEPTION' || attempt >= SEND_ATTEMPTS) throw error;
+        await this.sleep(attempt);
+        continue;
+      }
+
+      txHash = ethers.keccak256(raw);
+      const outcome = await this.broadcast(raw, txHash);
+      if (outcome.status === 'sent') break;
+
+      this.nonces.reset();
+      if (outcome.status === 'unknown') throw new TxOutcomeUnknownError(txHash, outcome.error);
+      if (attempt >= SEND_ATTEMPTS) throw outcome.error;
+      await this.sleep(attempt);
+    }
+
+    return { txHash, receipt: await this.waitForReceipt(txHash) };
+  }
+
+  /**
+   * Polls for the receipt instead of using provider.waitForTransaction, which waits
+   * for the *next* block event and can hang on a chain that only mines on demand.
+   * RPC errors while polling are retried until the deadline.
+   */
+  private async waitForReceipt(txHash: string): Promise<ethers.TransactionReceipt> {
+    const deadline = Date.now() + this.receiptTimeoutMs;
+    let lastError: unknown = new Error('Timed out waiting for the receipt');
+    for (;;) {
+      try {
+        const receipt = await this.provider.getTransactionReceipt(txHash);
+        if (receipt) return receipt;
+      } catch (error) {
+        lastError = error;
+      }
+      if (Date.now() >= deadline) throw new TxOutcomeUnknownError(txHash, lastError);
+      await new Promise((resolve) => setTimeout(resolve, this.receiptPollMs));
+    }
+  }
+
+  private async broadcast(
+    raw: string,
+    txHash: string,
+  ): Promise<{ status: 'sent' | 'rejected' | 'unknown'; error?: unknown }> {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= SEND_ATTEMPTS; attempt++) {
+      try {
+        await this.provider.broadcastTransaction(raw);
+        return { status: 'sent' };
+      } catch (error: any) {
+        lastError = error;
+        if (isAlreadyKnown(error) || (await this.isTxKnown(txHash))) return { status: 'sent' };
+        if (REJECTION_CODES.has(error?.code)) return { status: 'rejected', error };
+        if (attempt < SEND_ATTEMPTS) await this.sleep(attempt);
+      }
+    }
+    return { status: 'unknown', error: lastError };
+  }
+
+  private async isTxKnown(txHash: string): Promise<boolean> {
+    try {
+      return Boolean(await this.provider.getTransaction(txHash));
+    } catch {
+      return false;
+    }
+  }
+
+  /** Parsed logs of `eventName` emitted by our contract only (AUDIT-03). */
+  private contractEvents(receipt: ethers.TransactionReceipt, eventName: string): ethers.Result[] {
+    const found: ethers.Result[] = [];
+    for (const log of receipt.logs ?? []) {
+      if (log.address?.toLowerCase() !== this.contractAddress) continue;
+      try {
+        const parsed = this.contract.interface.parseLog({ topics: [...log.topics], data: log.data });
+        if (parsed?.name === eventName) found.push(parsed.args);
+      } catch {
+        // Not an event of this contract's ABI.
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Shared receipt check for the user-supplied resale tx hashes (AUDIT-16): the
+   * tx must be mined and successful, and the event must come from our contract.
+   * `match` returns a value for the matching event, or undefined to keep looking.
+   */
+  private async findContractEvent<T>(
+    txHash: string,
+    eventName: string,
+    match: (args: ethers.Result) => T | undefined,
+  ): Promise<{ result: T; blockNumber: number }> {
+    const receipt = await this.provider.getTransactionReceipt(txHash);
+    if (!receipt || receipt.status !== 1) {
+      throw createError('Transaction failed or was not mined on-chain', 502);
+    }
+    for (const args of this.contractEvents(receipt, eventName)) {
+      const result = match(args);
+      if (result !== undefined) return { result, blockNumber: receipt.blockNumber };
+    }
+    throw createError(`${eventName} event not found or parameters do not match`, 502);
+  }
+
   async registerEventOnChain(params: RegisterEventParams): Promise<{ txHash: string }> {
-    const tx = await this.contract.createEvent(
+    const { txHash, receipt } = await this.sendContractTx('createEvent', [
       params.onChainEventId,
       params.maxResalePrice,
       params.saleDeadline,
       params.totalCapacity,
-    );
-
-    const receipt = await tx.wait(1);
-    if (!receipt || receipt.status !== 1) {
+    ]);
+    if (receipt.status !== 1) {
       throw createError('Failed to register event on-chain: transaction reverted', 500);
     }
-
-    return { txHash: tx.hash };
+    return { txHash };
   }
 
   async mintTicketOnChain(
     params: MintTicketParams,
   ): Promise<{ tokenId: string; txHash: string; blockNumber: number }> {
-    const tx = await this.contract.mintTicket(
+    const { txHash, receipt } = await this.sendContractTx('mintTicket', [
       params.buyerWallet,
       params.onChainEventId,
       params.metadataURI,
-    );
-
-    const receipt = await tx.wait(1);
-    if (!receipt || receipt.status !== 1) {
+    ]);
+    if (receipt.status !== 1) {
       throw createError('Transaction reverted on-chain', 500);
     }
 
-    let tokenId: string | null = null;
-    if (receipt.logs) {
-      for (const log of receipt.logs) {
-        try {
-          const parsed = this.contract.interface.parseLog({
-            topics: [...log.topics],
-            data: log.data,
-          });
-          if (parsed && parsed.name === 'TicketMinted') {
-            tokenId = parsed.args.tokenId.toString();
-            break;
-          }
-        } catch {
-          // Log not from this contract event interface, continue
-        }
-      }
-    }
-
-    if (!tokenId) {
+    const [minted] = this.contractEvents(receipt, 'TicketMinted');
+    if (!minted) {
       throw createError('TicketMinted event not found in transaction logs', 500);
     }
 
-    return {
-      tokenId,
-      txHash: tx.hash,
-      blockNumber: receipt.blockNumber,
-    };
+    return { tokenId: minted.tokenId.toString(), txHash, blockNumber: receipt.blockNumber };
   }
 
   async ownerOfOnChain(tokenId: string): Promise<string> {
@@ -148,10 +321,11 @@ export class BlockchainService {
   async markUsedOnChain(
     tokenId: string,
   ): Promise<{ txHash: string; blockNumber: number; alreadyUsed: boolean }> {
-    let tx;
+    let sent: { txHash: string; receipt: ethers.TransactionReceipt };
     try {
-      tx = await this.contract.markUsed(tokenId);
+      sent = await this.sendContractTx('markUsed', [tokenId]);
     } catch (error: any) {
+      if (isTxOutcomeUnknown(error)) throw error;
       const reason = error?.reason ?? error?.shortMessage ?? error?.message ?? '';
       // A retry can legitimately land here if a prior attempt's transaction
       // actually confirmed after the caller had already timed out waiting for
@@ -163,12 +337,11 @@ export class BlockchainService {
       throw createError('Failed to submit redemption transaction', 500);
     }
 
-    const receipt = await tx.wait(1);
-    if (!receipt || receipt.status !== 1) {
+    if (sent.receipt.status !== 1) {
       throw createError('Transaction reverted on-chain', 500);
     }
 
-    return { txHash: tx.hash, blockNumber: receipt.blockNumber, alreadyUsed: false };
+    return { txHash: sent.txHash, blockNumber: sent.receipt.blockNumber, alreadyUsed: false };
   }
 
   async verifyListingCreatedOnChain(params: {
@@ -177,43 +350,16 @@ export class BlockchainService {
     sellerWallet: string;
     expectedPriceWei: bigint;
   }): Promise<{ blockNumber: number }> {
-    const receipt = await this.provider.getTransactionReceipt(params.txHash);
-    if (!receipt || receipt.status !== 1) {
-      throw createError('Transaction failed or was not mined on-chain', 502);
-    }
-
-    let found = false;
-    if (receipt.logs) {
-      for (const log of receipt.logs) {
-        try {
-          const parsed = this.contract.interface.parseLog({
-            topics: [...log.topics],
-            data: log.data,
-          });
-          if (parsed && parsed.name === 'ListingCreated') {
-            const tokenIdStr = parsed.args.tokenId.toString();
-            const seller = (parsed.args.seller as string).toLowerCase();
-            const price = BigInt(parsed.args.price);
-
-            if (tokenIdStr === params.tokenId && seller === params.sellerWallet.trim().toLowerCase()) {
-              if (price !== params.expectedPriceWei) {
-                throw createError('On-chain listing price does not match specified price', 400);
-              }
-              found = true;
-              break;
-            }
-          }
-        } catch (err: any) {
-          if (err.statusCode) throw err;
-        }
+    const seller = params.sellerWallet.trim().toLowerCase();
+    const { blockNumber } = await this.findContractEvent(params.txHash, 'ListingCreated', (args) => {
+      if (args.tokenId.toString() !== params.tokenId) return undefined;
+      if ((args.seller as string).toLowerCase() !== seller) return undefined;
+      if (BigInt(args.price) !== params.expectedPriceWei) {
+        throw createError('On-chain listing price does not match specified price', 400);
       }
-    }
-
-    if (!found) {
-      throw createError('ListingCreated event not found or parameters do not match', 502);
-    }
-
-    return { blockNumber: receipt.blockNumber };
+      return true;
+    });
+    return { blockNumber };
   }
 
   async verifyListingCancelledOnChain(params: {
@@ -221,39 +367,13 @@ export class BlockchainService {
     tokenId: string;
     sellerWallet: string;
   }): Promise<{ blockNumber: number }> {
-    const receipt = await this.provider.getTransactionReceipt(params.txHash);
-    if (!receipt || receipt.status !== 1) {
-      throw createError('Transaction failed or was not mined on-chain', 502);
-    }
-
-    let found = false;
-    if (receipt.logs) {
-      for (const log of receipt.logs) {
-        try {
-          const parsed = this.contract.interface.parseLog({
-            topics: [...log.topics],
-            data: log.data,
-          });
-          if (parsed && parsed.name === 'ListingCancelled') {
-            const tokenIdStr = parsed.args.tokenId.toString();
-            const seller = (parsed.args.seller as string).trim().toLowerCase();
-
-            if (tokenIdStr === params.tokenId && seller === params.sellerWallet.trim().toLowerCase()) {
-              found = true;
-              break;
-            }
-          }
-        } catch {
-          // Continue
-        }
-      }
-    }
-
-    if (!found) {
-      throw createError('ListingCancelled event not found or parameters do not match', 502);
-    }
-
-    return { blockNumber: receipt.blockNumber };
+    const seller = params.sellerWallet.trim().toLowerCase();
+    const { blockNumber } = await this.findContractEvent(params.txHash, 'ListingCancelled', (args) =>
+      args.tokenId.toString() === params.tokenId && (args.seller as string).toLowerCase() === seller
+        ? true
+        : undefined,
+    );
+    return { blockNumber };
   }
 
   async verifyListingSoldOnChain(params: {
@@ -261,46 +381,13 @@ export class BlockchainService {
     tokenId: string;
     buyerWallet: string;
   }): Promise<{ sellerWallet: string; priceWei: bigint; blockNumber: number }> {
-    const receipt = await this.provider.getTransactionReceipt(params.txHash);
-    if (!receipt || receipt.status !== 1) {
-      throw createError('Transaction failed or was not mined on-chain', 502);
-    }
-
-    let sellerWallet: string | null = null;
-    let priceWei: bigint | null = null;
-
-    if (receipt.logs) {
-      for (const log of receipt.logs) {
-        try {
-          const parsed = this.contract.interface.parseLog({
-            topics: [...log.topics],
-            data: log.data,
-          });
-          if (parsed && parsed.name === 'ListingSold') {
-            const tokenIdStr = parsed.args.tokenId.toString();
-            const buyer = (parsed.args.buyer as string).trim().toLowerCase();
-
-            if (tokenIdStr === params.tokenId && buyer === params.buyerWallet.trim().toLowerCase()) {
-              sellerWallet = (parsed.args.seller as string).trim().toLowerCase();
-              priceWei = BigInt(parsed.args.price);
-              break;
-            }
-          }
-        } catch {
-          // Continue
-        }
-      }
-    }
-
-    if (!sellerWallet || priceWei === null) {
-      throw createError('ListingSold event not found or parameters do not match', 502);
-    }
-
-    return {
-      sellerWallet,
-      priceWei,
-      blockNumber: receipt.blockNumber,
-    };
+    const buyer = params.buyerWallet.trim().toLowerCase();
+    const { result, blockNumber } = await this.findContractEvent(params.txHash, 'ListingSold', (args) =>
+      args.tokenId.toString() === params.tokenId && (args.buyer as string).toLowerCase() === buyer
+        ? { sellerWallet: (args.seller as string).toLowerCase(), priceWei: BigInt(args.price) }
+        : undefined,
+    );
+    return { ...result, blockNumber };
   }
 
   // All failures are 400: the txHash is buyer-supplied input.

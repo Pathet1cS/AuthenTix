@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   purchaseTicketService,
+  MAX_TICKETS_PER_WALLET,
   getMyTicketsService,
   createResaleListingService,
   cancelResaleListingService,
@@ -16,6 +17,7 @@ import { Ticket } from '@/shared/models/ticket.model';
 import { Transaction } from '@/shared/models/transaction.model';
 import { User } from '@/shared/models/user.model';
 import { blockchainService, withRetry } from '@/shared/services/blockchain.service';
+import { TxOutcomeUnknownError } from '@/shared/services/txOutcome';
 import { consumeNonce } from '@/shared/services/nonce.service';
 import { verifyWalletSignature } from '@/shared/utils/signature';
 import { ethers } from 'ethers';
@@ -90,7 +92,7 @@ describe('Ticket Purchase Service', () => {
       totalCapacity: 10,
       remainingQuota: 10,
       posterCID: 'QmPoster123',
-      metadataCID: 'ipfs://QmMetadata123',
+      metadataCID: 'QmMetadata123',
       onChainEventId: 1,
       status: 'active',
       ...overrides,
@@ -100,7 +102,7 @@ describe('Ticket Purchase Service', () => {
   it('should successfully purchase a ticket, decrement quota, mint NFT and create Ticket and Transaction records', async () => {
     const event = await createTestEvent({ remainingQuota: 5 });
 
-    (withRetry as jest.Mock).mockResolvedValue({
+    (blockchainService.mintTicketOnChain as jest.Mock).mockResolvedValue({
       tokenId: '101',
       txHash: '0xmintSuccessHash',
       blockNumber: 12345,
@@ -120,6 +122,13 @@ describe('Ticket Purchase Service', () => {
     expect(ticket).toBeTruthy();
     expect(ticket?.ownerWallet).toBe(buyerWallet.toLowerCase());
     expect(ticket?.tokenURI).toBe('ipfs://QmMetadata123');
+    // AUDIT-07: the on-chain tokenURI is an ipfs:// URI, not a bare CID.
+    expect(blockchainService.mintTicketOnChain).toHaveBeenCalledTimes(1);
+    expect(blockchainService.mintTicketOnChain).toHaveBeenCalledWith({
+      buyerWallet: buyerWallet.toLowerCase(),
+      onChainEventId: 1,
+      metadataURI: 'ipfs://QmMetadata123',
+    });
 
     // Verify Transaction created
     const tx = await Transaction.findOne({ txHash: '0xmintSuccessHash' });
@@ -132,7 +141,7 @@ describe('Ticket Purchase Service', () => {
   it('should update event status to soldout when remainingQuota reaches 0', async () => {
     const event = await createTestEvent({ remainingQuota: 1 });
 
-    (withRetry as jest.Mock).mockResolvedValue({
+    (blockchainService.mintTicketOnChain as jest.Mock).mockResolvedValue({
       tokenId: '102',
       txHash: '0xlastTicketHash',
       blockNumber: 12346,
@@ -160,7 +169,7 @@ describe('Ticket Purchase Service', () => {
     const event = await createTestEvent({ remainingQuota: 2 });
     const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
 
-    (withRetry as jest.Mock).mockRejectedValue(new Error('RPC Provider unavailable'));
+    (blockchainService.mintTicketOnChain as jest.Mock).mockRejectedValue(new Error('RPC Provider unavailable'));
 
     await expect(purchaseTicketService(buyerWallet, event._id.toString(), PAY)).rejects.toThrow(
       'Minting failed after retries. Transaction queued as PENDING_MINT for recovery.',
@@ -184,7 +193,7 @@ describe('Ticket Purchase Service', () => {
   it('free event mint failure still records a placeholder PENDING_MINT and MINT_FAILED alert', async () => {
     const event = await createTestEvent({ ticketPrice: 0 });
     const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
-    (withRetry as jest.Mock).mockRejectedValue(new Error('RPC Provider unavailable'));
+    (blockchainService.mintTicketOnChain as jest.Mock).mockRejectedValue(new Error('RPC Provider unavailable'));
 
     await expect(purchaseTicketService(buyerWallet, event._id.toString())).rejects.toThrow(
       'Minting failed after retries. Transaction queued as PENDING_MINT for recovery.',
@@ -201,6 +210,89 @@ describe('Ticket Purchase Service', () => {
     consoleSpy.mockRestore();
   });
 
+  describe('per-wallet ticket limit (AUDIT-01)', () => {
+    async function giveTickets(eventId: unknown, count: number) {
+      for (let i = 0; i < count; i++) {
+        await Ticket.create({
+          tokenId: `limit-${i}`,
+          eventId,
+          ownerWallet: buyerWallet,
+          tokenURI: 'ipfs://QmLimit',
+          mintTxHash: `0xlimit${i}`,
+          blockNumber: 1,
+        });
+      }
+    }
+
+    it('rejects a wallet at the limit before payment or mint', async () => {
+      const event = await createTestEvent();
+      await giveTickets(event._id, MAX_TICKETS_PER_WALLET);
+
+      await expect(purchaseTicketService(buyerWallet, event._id.toString(), PAY)).rejects.toMatchObject({
+        statusCode: 400,
+        message: expect.stringContaining('Ticket limit reached'),
+      });
+      expect(blockchainService.verifyPaymentOnChain).not.toHaveBeenCalled();
+      expect(blockchainService.mintTicketOnChain).not.toHaveBeenCalled();
+      expect(await Transaction.countDocuments()).toBe(0);
+      expect((await Event.findById(event._id))?.remainingQuota).toBe(10);
+    });
+
+    it('allows a wallet below the limit', async () => {
+      const event = await createTestEvent({ ticketPrice: 0 });
+      await giveTickets(event._id, MAX_TICKETS_PER_WALLET - 1);
+      (blockchainService.mintTicketOnChain as jest.Mock).mockResolvedValue({
+        tokenId: '777',
+        txHash: '0xmint777',
+        blockNumber: 1,
+      });
+
+      await expect(purchaseTicketService(buyerWallet, event._id.toString())).resolves.toMatchObject({
+        tokenId: '777',
+      });
+    });
+  });
+
+  describe('unconfirmed mint (AUDIT-05)', () => {
+    const SENT = '0x' + 'b'.repeat(64);
+
+    it('free event: records PENDING_MINT under the real tx hash and never re-mints', async () => {
+      const event = await createTestEvent({ ticketPrice: 0 });
+      const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
+      (blockchainService.mintTicketOnChain as jest.Mock).mockRejectedValue(new TxOutcomeUnknownError(SENT));
+
+      await expect(purchaseTicketService(buyerWallet, event._id.toString())).rejects.toMatchObject({
+        statusCode: 500,
+        message: expect.stringContaining('not yet confirmed'),
+      });
+
+      expect(blockchainService.mintTicketOnChain).toHaveBeenCalledTimes(1);
+      const rows = await Transaction.find({});
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ txHash: SENT, status: 'PENDING_MINT' });
+      expect(consoleSpy).toHaveBeenCalledWith(
+        expect.stringContaining('[ADMIN_ALERT_MINT_UNCONFIRMED]'),
+        expect.objectContaining({ mintTxHash: SENT }),
+      );
+      consoleSpy.mockRestore();
+    });
+
+    it('paid event: points the payment claim at the real mint hash', async () => {
+      const event = await createTestEvent();
+      const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
+      (blockchainService.mintTicketOnChain as jest.Mock).mockRejectedValue(new TxOutcomeUnknownError(SENT));
+
+      await expect(purchaseTicketService(buyerWallet, event._id.toString(), PAY)).rejects.toMatchObject({
+        statusCode: 500,
+      });
+
+      const rows = await Transaction.find({});
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ txHash: SENT, status: 'PENDING_MINT', paymentTxHash: PAY });
+      consoleSpy.mockRestore();
+    });
+  });
+
   describe('paid purchase payment', () => {
     const mintOk = { tokenId: '101', txHash: '0xmintSuccessHash', blockNumber: 12345 };
 
@@ -211,12 +303,12 @@ describe('Ticket Purchase Service', () => {
         message: 'Payment transaction hash is required for paid events',
         statusCode: 400,
       });
-      expect(withRetry).not.toHaveBeenCalled();
+      expect(blockchainService.mintTicketOnChain).not.toHaveBeenCalled();
     });
 
     it('free event purchases without a payment hash', async () => {
       const event = await createTestEvent({ ticketPrice: 0 });
-      (withRetry as jest.Mock).mockResolvedValue(mintOk);
+      (blockchainService.mintTicketOnChain as jest.Mock).mockResolvedValue(mintOk);
 
       const result = await purchaseTicketService(buyerWallet, event._id.toString());
 
@@ -226,7 +318,7 @@ describe('Ticket Purchase Service', () => {
 
     it('verifies payment against organizer wallet and price', async () => {
       const event = await createTestEvent();
-      (withRetry as jest.Mock).mockResolvedValue(mintOk);
+      (blockchainService.mintTicketOnChain as jest.Mock).mockResolvedValue(mintOk);
 
       await purchaseTicketService(buyerWallet, event._id.toString(), PAY);
 
@@ -240,7 +332,7 @@ describe('Ticket Purchase Service', () => {
 
     it('success updates the claim row', async () => {
       const event = await createTestEvent();
-      (withRetry as jest.Mock).mockResolvedValue(mintOk);
+      (blockchainService.mintTicketOnChain as jest.Mock).mockResolvedValue(mintOk);
 
       await purchaseTicketService(buyerWallet, event._id.toString(), PAY);
 
@@ -256,14 +348,14 @@ describe('Ticket Purchase Service', () => {
 
     it('rejects a reused payment hash in different case', async () => {
       const event = await createTestEvent();
-      (withRetry as jest.Mock).mockResolvedValue(mintOk);
+      (blockchainService.mintTicketOnChain as jest.Mock).mockResolvedValue(mintOk);
 
       await purchaseTicketService(buyerWallet, event._id.toString(), PAY);
       await expect(
         purchaseTicketService(buyerWallet, event._id.toString(), PAY.toUpperCase().replace('0X', '0x')),
       ).rejects.toMatchObject({ message: 'Payment transaction already used', statusCode: 409 });
 
-      expect(withRetry).toHaveBeenCalledTimes(1);
+      expect(blockchainService.mintTicketOnChain).toHaveBeenCalledTimes(1);
     });
 
     it('pending payment leaves no claim', async () => {
@@ -310,7 +402,7 @@ describe('Ticket Purchase Service', () => {
         timestamp: new Date(),
         status: 'SUCCESS',
       });
-      (withRetry as jest.Mock).mockResolvedValue(mintOk);
+      (blockchainService.mintTicketOnChain as jest.Mock).mockResolvedValue(mintOk);
 
       await purchaseTicketService(buyerWallet, event._id.toString(), PAY);
 
@@ -330,7 +422,7 @@ describe('Ticket Purchase Service', () => {
         mintTxHash: '0xmintSuccessHash',
         blockNumber: 12345,
       });
-      (withRetry as jest.Mock).mockResolvedValue(mintOk);
+      (blockchainService.mintTicketOnChain as jest.Mock).mockResolvedValue(mintOk);
 
       const result = await purchaseTicketService(buyerWallet, event._id.toString(), PAY);
 
@@ -342,7 +434,7 @@ describe('Ticket Purchase Service', () => {
 
     it('minted but claim not settled alerts as minted-unsettled', async () => {
       const event = await createTestEvent();
-      (withRetry as jest.Mock).mockResolvedValue(mintOk);
+      (blockchainService.mintTicketOnChain as jest.Mock).mockResolvedValue(mintOk);
       const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
       const updateSpy = jest.spyOn(Transaction, 'updateOne').mockRejectedValueOnce(new Error('db down'));
 
@@ -471,6 +563,35 @@ describe('Ticket Purchase Service', () => {
       expect(tx?.type).toBe('resell');
       expect(tx?.price).toBe(0.08);
       expect(tx?.toWallet).toBe(ethers.ZeroAddress);
+    });
+
+    it('rejects a reused listing tx hash with 409 and leaves the ticket unlisted (AUDIT-04)', async () => {
+      const event = await createTestEvent({ maxResalePrice: 0.1 });
+      await Transaction.create({
+        txHash: '0xoldlist',
+        type: 'resell',
+        tokenId: '310',
+        fromWallet: buyerWallet,
+        toWallet: ethers.ZeroAddress,
+        price: 0.05,
+        timestamp: new Date(),
+        status: 'SUCCESS',
+      });
+      await Ticket.create({
+        tokenId: '310',
+        eventId: event._id,
+        ownerWallet: buyerWallet,
+        tokenURI: 'ipfs://Qm310',
+        mintTxHash: '0xmint310',
+        blockNumber: 1,
+        isListed: false,
+      });
+      (blockchainService.verifyListingCreatedOnChain as jest.Mock).mockResolvedValue({ blockNumber: 50 });
+
+      await expect(
+        createResaleListingService(buyerWallet, { tokenId: '310', price: 0.05, txHash: '0xoldlist' }),
+      ).rejects.toMatchObject({ statusCode: 409, message: 'Transaction hash already used' });
+      expect((await Ticket.findOne({ tokenId: '310' }))?.isListed).toBe(false);
     });
 
     it('should throw 403 if user is not ticket owner', async () => {
@@ -643,6 +764,73 @@ describe('Ticket Purchase Service', () => {
       expect(tx?.fromWallet).toBe(sellerWallet.toLowerCase());
       expect(tx?.toWallet).toBe(buyerWallet.toLowerCase());
       expect(tx?.price).toBe(0.08);
+    });
+
+    it('rejects a replayed sale hash without handing the ticket back (AUDIT-04)', async () => {
+      const sellerA = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const event = await createTestEvent();
+      // A sold to buyer B with 0xsaleAB; B has since relisted the ticket.
+      await Transaction.create({
+        txHash: '0xsaleab',
+        type: 'resell',
+        tokenId: '510',
+        fromWallet: sellerA,
+        toWallet: buyerWallet,
+        price: 0.08,
+        timestamp: new Date(),
+        status: 'SUCCESS',
+      });
+      const thirdOwner = '0xcccccccccccccccccccccccccccccccccccccccc';
+      await Ticket.create({
+        tokenId: '510',
+        eventId: event._id,
+        ownerWallet: thirdOwner,
+        tokenURI: 'ipfs://Qm510',
+        mintTxHash: '0xmint510',
+        blockNumber: 1,
+        isListed: true,
+        resalePrice: 0.08,
+      });
+      (blockchainService.verifyListingSoldOnChain as jest.Mock).mockResolvedValue({
+        sellerWallet: sellerA,
+        priceWei: ethers.parseEther('0.08'),
+        blockNumber: 70,
+      });
+
+      await expect(
+        fulfillResalePurchaseService(buyerWallet, { tokenId: '510', txHash: '0xsaleab' }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      const ticket = await Ticket.findOne({ tokenId: '510' });
+      expect(ticket?.ownerWallet).toBe(thirdOwner);
+      expect(ticket?.isListed).toBe(true);
+    });
+
+    it('rejects a sale whose on-chain seller is not the listed owner, leaving no row (AUDIT-04)', async () => {
+      const event = await createTestEvent();
+      const owner = '0xcccccccccccccccccccccccccccccccccccccccc';
+      await Ticket.create({
+        tokenId: '511',
+        eventId: event._id,
+        ownerWallet: owner,
+        tokenURI: 'ipfs://Qm511',
+        mintTxHash: '0xmint511',
+        blockNumber: 1,
+        isListed: true,
+        resalePrice: 0.08,
+      });
+      (blockchainService.verifyListingSoldOnChain as jest.Mock).mockResolvedValue({
+        sellerWallet: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        priceWei: ethers.parseEther('0.08'),
+        blockNumber: 70,
+      });
+
+      await expect(
+        fulfillResalePurchaseService(buyerWallet, { tokenId: '511', txHash: '0xoldsale511' }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      expect((await Ticket.findOne({ tokenId: '511' }))?.ownerWallet).toBe(owner);
+      expect(await Transaction.countDocuments({ txHash: '0xoldsale511' })).toBe(0);
     });
 
     it('should throw 400 if ticket is not listed', async () => {

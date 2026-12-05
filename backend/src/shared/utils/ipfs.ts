@@ -7,9 +7,7 @@ export interface UploadFile {
   mimeType: string;
 }
 
-export function toIpfsUri(cid: string): string {
-  return `ipfs://${cid}`;
-}
+export { toIpfsUri } from './ipfsUri';
 
 /**
  * Applies to every payload, poster or metadata. A pin is permanent and billed,

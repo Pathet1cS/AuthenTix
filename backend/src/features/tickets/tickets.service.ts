@@ -3,10 +3,12 @@ import { Ticket } from '@/shared/models/ticket.model';
 import { Transaction } from '@/shared/models/transaction.model';
 import { User } from '@/shared/models/user.model';
 import { blockchainService, withRetry } from '@/shared/services/blockchain.service';
+import { isTxOutcomeUnknown } from '@/shared/services/txOutcome';
 import { consumeNonce } from '@/shared/services/nonce.service';
 import { verifyWalletSignature } from '@/shared/utils/signature';
 import { createError } from '@/shared/utils/appError';
 import { isDuplicateKeyError } from '@/shared/utils/mongoErrors';
+import { toIpfsUri } from '@/shared/utils/ipfsUri';
 import { VerifyTicketPayload, serializeQrPayload } from './tickets.validation';
 import { ethers } from 'ethers';
 
@@ -14,6 +16,14 @@ export interface PurchaseTicketResult {
   tokenId: string;
   txHash: string;
 }
+
+/**
+ * Most tickets one wallet may hold for one event (AUDIT-01). Checked before
+ * payment so a buyer is never charged for a ticket they cannot get.
+ * shortcut: a count, not a lock, so parallel requests from one wallet can pass
+ * it together; paid events still cost one payment per ticket.
+ */
+export const MAX_TICKETS_PER_WALLET = 4;
 
 export async function purchaseTicketService(
   buyerWallet: string,
@@ -25,6 +35,14 @@ export async function purchaseTicketService(
   const event = await Event.findById(eventId);
   if (!event) {
     throw createError('Event not found', 404);
+  }
+
+  const held = await Ticket.countDocuments({ eventId: event._id, ownerWallet: normalizedWallet });
+  if (held >= MAX_TICKETS_PER_WALLET) {
+    throw createError(
+      `Ticket limit reached: at most ${MAX_TICKETS_PER_WALLET} tickets per wallet for this event`,
+      400,
+    );
   }
 
   // Set only for paid events; free events skip payment and the claim row.
@@ -116,19 +134,19 @@ export async function purchaseTicketService(
     throw error;
   }
 
-  // Execute relayer mint with retry. `minted` lets the catch tell "never minted" from "minted, DB write failed".
+  // Wallets and explorers need an ipfs:// URI; a bare CID cannot be fixed after mint (AUDIT-07).
+  const tokenURI = toIpfsUri(event.metadataCID);
+
+  // The relayer retries only the broadcast of one signed transaction, never the whole
+  // mint, so a lost receipt cannot mint twice (AUDIT-05). `minted` lets the catch tell
+  // "never minted" from "minted, DB write failed".
   let minted: { tokenId: string; txHash: string } | undefined;
   try {
-    const mintResult = await withRetry(
-      () =>
-        blockchainService.mintTicketOnChain({
-          buyerWallet: normalizedWallet,
-          onChainEventId: event.onChainEventId!,
-          metadataURI: event.metadataCID,
-        }),
-      3,
-      500,
-    );
+    const mintResult = await blockchainService.mintTicketOnChain({
+      buyerWallet: normalizedWallet,
+      onChainEventId: event.onChainEventId!,
+      metadataURI: tokenURI,
+    });
     minted = mintResult;
 
     // Success persistence
@@ -137,7 +155,7 @@ export async function purchaseTicketService(
         tokenId: mintResult.tokenId,
         eventId: event._id,
         ownerWallet: normalizedWallet,
-        tokenURI: event.metadataCID,
+        tokenURI,
         mintTxHash: mintResult.txHash,
         lastTransferTxHash: '',
         blockNumber: mintResult.blockNumber,
@@ -185,6 +203,35 @@ export async function purchaseTicketService(
       txHash: mintResult.txHash,
     };
   } catch (error: any) {
+    if (isTxOutcomeUnknown(error)) {
+      // The mint was broadcast but not confirmed: it may still land, so never re-mint.
+      // Recording the real hash lets the listener settle the row when the mint is indexed.
+      console.error('[ADMIN_ALERT_MINT_UNCONFIRMED] Mint sent but not confirmed; do not re-mint:', {
+        buyerWallet: normalizedWallet,
+        eventId: event._id.toString(),
+        paymentTxHash: paymentHash,
+        mintTxHash: error.txHash,
+        timestamp: new Date().toISOString(),
+      });
+      const pendingRow = paymentHash
+        ? Transaction.updateOne({ paymentTxHash: paymentHash }, { txHash: error.txHash })
+        : Transaction.create({
+            txHash: error.txHash,
+            type: 'mint',
+            tokenId: '0',
+            fromWallet: ethers.ZeroAddress,
+            toWallet: normalizedWallet,
+            price: event.ticketPrice,
+            timestamp: new Date(),
+            status: 'PENDING_MINT',
+          });
+      // A duplicate means the listener already indexed this mint.
+      await pendingRow.catch(() => undefined);
+      throw createError(
+        'Mint transaction sent but not yet confirmed. Queued as PENDING_MINT for recovery.',
+        500,
+      );
+    }
     if (paymentHash && minted) {
       // Ticket is on-chain; only the DB settle failed. Must not be refunded or re-minted.
       console.error('[ADMIN_ALERT_PAID_MINTED_UNSETTLED] Ticket minted but payment claim not settled:', {
@@ -341,17 +388,9 @@ export async function createResaleListingService(
     expectedPriceWei,
   });
 
-  const updatedTicket = await Ticket.findOneAndUpdate(
-    { tokenId: data.tokenId, ownerWallet: normalizedSeller, isListed: false },
-    { isListed: true, resalePrice: data.price, listingTxHash: data.txHash },
-    { new: true },
-  );
-
-  if (!updatedTicket) {
-    throw createError('Ticket is already listed for resale', 409);
-  }
-
-  await Transaction.create({
+  // Claim the tx hash before touching the ticket, so a replayed hash is a 409
+  // and never changes ownership or listing state (AUDIT-04).
+  await claimTxHash({
     txHash: data.txHash,
     type: 'resell',
     tokenId: data.tokenId,
@@ -361,6 +400,17 @@ export async function createResaleListingService(
     timestamp: new Date(),
     status: 'SUCCESS',
   });
+
+  const updatedTicket = await Ticket.findOneAndUpdate(
+    { tokenId: data.tokenId, ownerWallet: normalizedSeller, isListed: false, isUsed: false },
+    { isListed: true, resalePrice: data.price, listingTxHash: data.txHash },
+    { new: true },
+  );
+
+  if (!updatedTicket) {
+    await Transaction.deleteOne({ txHash: data.txHash });
+    throw createError('Ticket is already listed for resale', 409);
+  }
 
   return updatedTicket;
 }
@@ -404,6 +454,17 @@ export async function cancelResaleListingService(
   return updatedTicket;
 }
 
+async function claimTxHash(row: Record<string, unknown>): Promise<void> {
+  try {
+    await Transaction.create(row);
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      throw createError('Transaction hash already used', 409);
+    }
+    throw error;
+  }
+}
+
 export interface FulfillResalePurchaseData {
   tokenId: string;
   txHash: string;
@@ -432,8 +493,22 @@ export async function fulfillResalePurchaseService(
 
   const priceEth = Number(ethers.formatEther(verifyResult.priceWei));
 
+  // Claim first: replaying an older sale hash must not hand the ticket back (AUDIT-04).
+  await claimTxHash({
+    txHash: data.txHash,
+    type: 'resell',
+    tokenId: data.tokenId,
+    fromWallet: verifyResult.sellerWallet,
+    toWallet: normalizedBuyer,
+    price: priceEth,
+    timestamp: new Date(),
+    status: 'SUCCESS',
+  });
+
+  // The on-chain seller must be the owner MongoDB has listed, so a sale of an
+  // earlier listing cannot be applied to the current one.
   const updatedTicket = await Ticket.findOneAndUpdate(
-    { tokenId: data.tokenId, isListed: true },
+    { tokenId: data.tokenId, isListed: true, ownerWallet: verifyResult.sellerWallet },
     {
       ownerWallet: normalizedBuyer,
       isListed: false,
@@ -445,19 +520,9 @@ export async function fulfillResalePurchaseService(
   );
 
   if (!updatedTicket) {
+    await Transaction.deleteOne({ txHash: data.txHash });
     throw createError('Ticket resale already fulfilled or inactive', 409);
   }
-
-  await Transaction.create({
-    txHash: data.txHash,
-    type: 'resell',
-    tokenId: data.tokenId,
-    fromWallet: verifyResult.sellerWallet,
-    toWallet: normalizedBuyer,
-    price: priceEth,
-    timestamp: new Date(),
-    status: 'SUCCESS',
-  });
 
   return updatedTicket;
 }

@@ -8,10 +8,10 @@
 
 ## 🎯 Current Status / Active Task
 
-- **Open audit findings:** a whole-repo audit on 2026-11-16 found 8 must-fix and 11 smaller issues (AUDIT-08 fixed 2026-11-17). See **🔍 Audit Findings** below. Fix AUDIT-01 to AUDIT-07 next. BE-09 and BE-10 were merged first, so some audit file/line references may have shifted.
+- **Audit findings:** all must-fix items (AUDIT-01 to AUDIT-08) are fixed, plus AUDIT-10 and AUDIT-16 (2026-12-05, branch `claude/project-thread-meebue`). The contract changed (AUDIT-02, AUDIT-10): **redeploy `EventTicketNFT` and update `CONTRACT_ADDRESS` / `CONTRACT_DEPLOYMENT_BLOCK`** before the next real use. Open: AUDIT-09, 11 to 15 (15 partly), 17. See **🔍 Audit Findings** below.
 - **Focus:** Phase 2 - Backend API (`backend/`) — **IN PROGRESS**
-- **Status:** TASK-BE-01 through TASK-BE-15 completed (Server Setup, Database Models, Authentication, IPFS Metadata Upload, Event Management API, Ticket Purchase & Relayer Minting, Ticket Resale API & User Ticket Lifecycle, Dynamic QR Verification Engine, Blockchain Event Listener & Recovery Engine, Rate Limiting & Security Hardening via `app.ts` middleware, Event Location Field, Ticket Ownership History API, Organizer Analytics API, Admin Monitoring API, Primary Purchase Payment). 428 backend tests passing across 41 suites.
-- **Next Focus:** Wire frontend pages to the backend API (replace `lib/mockData.ts`, send the JWT; the purchase modal must pay `payeeWallet` first, see TASK-BE-15 gaps), then TASK-DO-01..03. Open backend items: audit fixes (AUDIT-01 to AUDIT-07), direct-transfer gap and mint race (see "Known Gaps" below).
+- **Status:** TASK-BE-01 through TASK-BE-15 completed (Server Setup, Database Models, Authentication, IPFS Metadata Upload, Event Management API, Ticket Purchase & Relayer Minting, Ticket Resale API & User Ticket Lifecycle, Dynamic QR Verification Engine, Blockchain Event Listener & Recovery Engine, Rate Limiting & Security Hardening via `app.ts` middleware, Event Location Field, Ticket Ownership History API, Organizer Analytics API, Admin Monitoring API, Primary Purchase Payment). 449 backend tests passing across 41 suites; 15 contract tests; local-chain E2E 6/6.
+- **Next Focus:** Wire frontend pages to the backend API (replace `lib/mockData.ts`, send the JWT; the purchase modal must pay `payeeWallet` first, see TASK-BE-15 gaps), then TASK-DO-01..03. Open backend items: "should fix" audit items (AUDIT-09, 11 to 15, 17), contract redeploy, mint race (see "Known Gaps" below).
 
 ---
 
@@ -64,7 +64,7 @@
 
 ### Known Gaps (found by E2E, NOT yet fixed)
 - **Listener zeroes mint prices:** `ticketMinted.handler.ts` upserts the mint `Transaction` by `txHash` with `price: 0`, overwriting the `event.ticketPrice` written by `purchaseTicketService`. Any revenue/history built from `Transaction.price` is wrong for mints (BE-13 avoids it; BE-12 history will hit it). Fix: don't set `price` in the upsert's update (use `$setOnInsert`).
-- **Direct wallet-to-wallet transfers are invisible to the listener:** `EventTicketNFT` emits `TicketTransferred` only on mint and `buyResoldTicket`; a plain ERC721 `transferFrom` emits only the standard `Transfer`, so MongoDB keeps the old `ownerWallet`. `/api/tickets/verify` is unaffected (it reads `ownerOf` on-chain). Fix options: listen to ERC721 `Transfer`, or override `_update` in the contract to emit `TicketTransferred`.
+- **FIXED by AUDIT-02 (contract `_update` blocks direct transfers; needs redeploy).** Was: **Direct wallet-to-wallet transfers are invisible to the listener:** `EventTicketNFT` emits `TicketTransferred` only on mint and `buyResoldTicket`; a plain ERC721 `transferFrom` emits only the standard `Transfer`, so MongoDB keeps the old `ownerWallet`. `/api/tickets/verify` is unaffected (it reads `ownerOf` on-chain). Fix options: listen to ERC721 `Transfer`, or override `_update` in the contract to emit `TicketTransferred`.
 - **Possible purchase/listener race:** both `purchaseTicketService` and the listener's mint handler decrement `remainingQuota`; the only guard is "ticket already exists with same `mintTxHash`". If the listener sees the mint before the API's `Ticket.create`, quota is decremented twice and the API's create can fail (surfacing as a failed mint). Not triggered in the E2E run (timing dependent). Prefer a single owner of the quota decrement.
 - **TASK-BE-15 open items:** (1) the listener's mint upsert resets the paid mint `Transaction.price` to 0; (2) a listener re-upsert in the instant between the fallback's delete and retry can give a false 500 / `PAID_NOT_MINTED` alert (no double spend); (3) payment is accepted at 1 confirmation (any mined status-1 receipt); (4) frontend payment step not built: the purchase modal must send `ticketPrice` ETH to `payeeWallet`, then call purchase with `paymentTxHash`; (5) paid `PENDING_MINT` rows are listed by the admin API only once TASK-BE-14 merges; refund/re-mint is manual.
   - A crash between mint and settling the claim leaves a `PENDING_MINT` row with `tokenId` '0' and no alert; `Transaction` has no `eventId` (AUDIT-09). Any `PENDING_MINT` reconciliation/refund (BE-14 follow-up) must check on-chain `TicketMinted` / `Ticket` for the buyer before refunding.
@@ -78,7 +78,7 @@
 
 ---
 
-## 🔍 Audit Findings (2026-11-16) — all OPEN
+## 🔍 Audit Findings (2026-11-16)
 
 Whole-repo audit at commit `da46902`. Found by reading the code; nothing below is fixed yet. All 336 backend tests and 13 contract tests pass, because no test covers these cases. Each fix needs one test that fails without it. Mark an item `[x]` when it is fixed and tested.
 
@@ -90,31 +90,31 @@ Whole-repo audit at commit `da46902`. Found by reading the code; nothing below i
 
 ### Must fix
 
-- [ ] **AUDIT-01 — Tickets are free and unlimited.** PARTLY DONE 2026-12-01: payment is now required and verified (TASK-BE-15); the per-wallet limit is still open. `backend/src/features/tickets/tickets.service.ts` `purchaseTicketService`.
+- [x] **AUDIT-01 — Tickets are free and unlimited.** FIXED 2026-12-05: payment (TASK-BE-15) plus `MAX_TICKETS_PER_WALLET = 4` in `tickets.service.ts`, checked before payment verification (400). Shortcut: a count, not a lock, so parallel requests from one wallet can pass together. `backend/src/features/tickets/tickets.service.ts` `purchaseTicketService`.
   - Problem: no payment step (PRD FR-04 step 2 "Payment succeeds") and no limit per wallet. A logged-in user can loop `POST /api/tickets/purchase`, take every seat for free and burn relayer gas.
   - Fix: before the quota decrement, count `Ticket` rows for `{ eventId, ownerWallet }` and reject above a small limit with 400. Payment is done (TASK-BE-15); this per-wallet limit is the remaining fix.
 
-- [ ] **AUDIT-02 — Resale price cap can be bypassed by a direct transfer.** `contracts/src/EventTicketNFT.sol`.
+- [x] **AUDIT-02 — Resale price cap can be bypassed by a direct transfer.** FIXED 2026-12-05 (`_update` override, revert reason "Use marketplace"; contract test covers transferFrom, safeTransferFrom, approved operator, and the marketplace path). Needs redeploy. `contracts/src/EventTicketNFT.sol`.
   - Problem: standard ERC-721 `transferFrom` / `safeTransferFrom` are open, so a scalper takes payment off-platform and transfers the ticket, skipping `maxResalePrice` and `saleDeadline` (breaks PRD FR-06).
   - Fix (OpenZeppelin 5.6.1 is installed): override `_update(address to, uint256 tokenId, address auth)` with `require(auth == address(0), "Use marketplace"); return super._update(to, tokenId, auth);`. `_safeMint` and the internal `_transfer` used by `buyResoldTicket` pass `address(0)`; public transfers pass the caller. Add a test: direct `transferFrom` by the owner reverts; mint and `buyResoldTicket` still work.
 
-- [ ] **AUDIT-03 — Resale endpoints accept event logs from any contract.** `backend/src/shared/services/blockchain.service.ts` L170-300 (`verifyListingCreatedOnChain`, `verifyListingCancelledOnChain`, `verifyListingSoldOnChain`).
+- [x] **AUDIT-03 — Resale endpoints accept event logs from any contract.** FIXED 2026-12-05 in the AUDIT-16 helper; the mint receipt is filtered too. `backend/src/shared/services/blockchain.service.ts` L170-300 (`verifyListingCreatedOnChain`, `verifyListingCancelledOnChain`, `verifyListingSoldOnChain`).
   - Problem: logs are parsed by topic only; `log.address` is never checked. An attacker deploys a contract that emits `ListingSold(tokenId, x, attacker, price)`, sends that tx hash to `POST /api/tickets/resell/purchase`, and MongoDB makes them the owner of a listed ticket. The gate check uses on-chain `ownerOf`, so entry is safe, but the database is corrupted.
   - Fix: skip any log where `log.address.toLowerCase() !== env.CONTRACT_ADDRESS.toLowerCase()`. Test: a receipt with a matching event from another address is rejected.
 
-- [ ] **AUDIT-04 — An old sale tx hash can be sent again.** `tickets.service.ts` `fulfillResalePurchaseService` (L311-344) and `createResaleListingService` (L228-247).
+- [x] **AUDIT-04 — An old sale tx hash can be sent again.** FIXED 2026-12-05: listing and resale purchase claim the hash first (409 on reuse), then update the ticket; the resale update also requires the on-chain seller to be the stored owner. `tickets.service.ts` `fulfillResalePurchaseService` (L311-344) and `createResaleListingService` (L228-247).
   - Problem: the ticket is updated before `Transaction.create` (unique `txHash`). A sells to B, B sells to C, C relists; B re-sends the first sale hash and MongoDB gives the ticket back to B. The duplicate-key error comes after the damage and returns 500.
   - Fix: call `Transaction.create` first; map a duplicate key (`isDuplicateKeyError` in `shared/utils/mongoErrors.ts`) to a 409; then update the ticket. If the ticket update then finds nothing, delete the Transaction row just written.
 
-- [ ] **AUDIT-05 — A retry can mint two tickets for one purchase.** `tickets.service.ts` L61-70 with `blockchain.service.ts` `mintTicketOnChain` (L92-104). Same shape in `events.service.ts` L75-82 with `registerEventOnChain`.
+- [x] **AUDIT-05 — A retry can mint two tickets for one purchase.** FIXED 2026-12-05: `BlockchainService.sendContractTx` signs once and only re-broadcasts those same bytes; a clear node rejection (nonce too low, underpriced, no funds) is rebuilt with a fresh nonce; anything that may have reached the network throws `TxOutcomeUnknownError` (`shared/services/txOutcome.ts`) with the real hash. The receipt is polled with `getTransactionReceipt` (not `waitForTransaction`, which hung on Hardhat automine). Purchase records `PENDING_MINT` under the real mint hash (paid: the claim row's `txHash` is replaced) and logs `[ADMIN_ALERT_MINT_UNCONFIRMED]`; the listener settles it when the mint is indexed. Event creation no longer wraps `registerEventOnChain` in `withRetry`; an unknown outcome keeps the draft with `onChainEventId`/`onChainTxHash` and logs `[ADMIN_ALERT_EVENT_REGISTRATION_UNCONFIRMED]` (no automatic activation yet). `tickets.service.ts` L61-70 with `blockchain.service.ts` `mintTicketOnChain` (L92-104). Same shape in `events.service.ts` L75-82 with `registerEventOnChain`.
   - Problem: `withRetry` wraps "send transaction + `tx.wait(1)`". If the send works but the wait throws (RPC blip), the retry sends a second mint. Buyer gets two NFTs, MongoDB records one, and on-chain `mintedSupply` runs ahead of `remainingQuota`. For events, the retry reverts with "Event ID already exists" and the event stays `draft`.
   - Fix: retry only the send; call `tx.wait(1)` once, outside the retry. If the wait fails, the outcome is unknown: record `PENDING_MINT` with the real `tx.hash` (see AUDIT-09), do not mint again.
 
-- [ ] **AUDIT-06 — Concurrent requests collide on the relayer nonce.** `blockchain.service.ts` `contract` getter (L60-67).
+- [x] **AUDIT-06 — Concurrent requests collide on the relayer nonce.** FIXED 2026-12-05 with an in-process `RelayerNonceManager` (not ethers `NonceManager`, because sign-once needs the nonce before signing); reset on any failed sign/broadcast. Shortcut: one backend instance only. `blockchain.service.ts` `contract` getter (L60-67).
   - Problem: every mint and every `markUsed` is sent from one wallet. Two requests at once read the same pending nonce and one is rejected. PRD asks for 500 concurrent scans; three retries are not enough, so scans return 502 and purchases end as `PENDING_MINT`.
   - Fix: wrap the wallet: `new ethers.NonceManager(wallet)` (ethers 6.17 is installed). `NonceManager` increments before the send, so call `.reset()` when a send throws, or one failed send leaves a nonce gap that blocks every later transaction. Add a `// shortcut:` comment: this is per-process, so it only holds with one backend instance.
 
-- [ ] **AUDIT-07 — Tickets are minted with a bare CID as `tokenURI`.** `tickets.service.ts` L66 (`metadataURI: event.metadataCID`) and L77 (`tokenURI`).
+- [x] **AUDIT-07 — Tickets are minted with a bare CID as `tokenURI`.** FIXED 2026-12-05 (`toIpfsUri`, moved to `shared/utils/ipfsUri.ts` so tickets do not load the Pinata client). `tickets.service.ts` L66 (`metadataURI: event.metadataCID`) and L77 (`tokenURI`).
   - Problem: the value is `bafy...` with no `ipfs://`, so wallets and explorers cannot load the metadata, and it cannot be changed after mint.
   - Fix: use the existing `toIpfsUri()` from `shared/utils/ipfs.ts` in both places. Must be done before any real mint.
 
@@ -128,7 +128,7 @@ Whole-repo audit at commit `da46902`. Found by reading the code; nothing below i
   - Problem: the catch block never restores `remainingQuota` or the `soldout` status; the `PENDING_MINT` row has no event ID and a random fake hash; a MongoDB error after a successful mint lands in the same branch and is logged as "not minted".
   - Fix: add `eventId` to the `Transaction` model and store it. Store the real `tx.hash` when one exists. When nothing was sent, give the seat back (`$inc: { remainingQuota: 1 }`, status back to `active`). TASK-BE-09's recovery engine needs these fields.
 
-- [ ] **AUDIT-10 — Relayer has no `ORGANIZER_ROLE`.** `EventTicketNFT.sol` constructor (L94-96), `contracts/scripts/deploy.ts` L15-22.
+- [x] **AUDIT-10 — Relayer has no `ORGANIZER_ROLE`.** FIXED 2026-12-05 in the constructor (deploy with separate `ADMIN_ADDRESS` and `MINTER_RELAYER_ADDRESS`). `EventTicketNFT.sol` constructor (L94-96), `contracts/scripts/deploy.ts` L15-22.
   - Problem: the backend relayer calls `createEvent` (needs `ORGANIZER_ROLE`), but the constructor grants that role only to the admin. It works today only because both addresses default to the deployer, which makes the server's hot key the contract admin.
   - Fix: add `_grantRole(ORGANIZER_ROLE, minterRelayer);` in the constructor. Then deploy with separate `ADMIN_ADDRESS` and `MINTER_RELAYER_ADDRESS`.
 
@@ -151,7 +151,7 @@ Whole-repo audit at commit `da46902`. Found by reading the code; nothing below i
 - [ ] **AUDIT-15 — Contract resale path is thinly tested.** `contracts/test/EventTicketNFT.test.ts`.
   - Missing tests: direct transfer reverts (AUDIT-02), sale after `saleDeadline` reverts, `cancelListing`, refund of an overpayment in `buyResoldTicket`.
 
-- [ ] **AUDIT-16 — Three near-copies of the receipt check.** `blockchain.service.ts` L170-300.
+- [x] **AUDIT-16 — Three near-copies of the receipt check.** FIXED 2026-12-05 (`findContractEvent`). `blockchain.service.ts` L170-300.
   - Fix: one private helper that takes the tx hash, the event name and a match function, fetches the receipt, checks `status === 1`, checks `log.address` (AUDIT-03) and returns the parsed args. Keep the three public methods as thin callers so `tickets.service.ts` and its tests do not change. Keep the price-mismatch 400 in `verifyListingCreatedOnChain`.
 
 - [ ] **AUDIT-17 — Unused code to delete** (each was checked with a whole-tree search):

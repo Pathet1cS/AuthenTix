@@ -29,7 +29,7 @@ import { Ticket } from '@/shared/models/ticket.model';
 import { Transaction } from '@/shared/models/transaction.model';
 import { User } from '@/shared/models/user.model';
 import { env } from '@/config/env';
-import { withRetry } from '@/shared/services/blockchain.service';
+import { blockchainService } from '@/shared/services/blockchain.service';
 
 describe('POST /api/tickets/purchase Integration', () => {
   let mongoServer: MongoMemoryServer;
@@ -113,7 +113,7 @@ describe('POST /api/tickets/purchase Integration', () => {
   it('should return 201 with tokenId and txHash upon successful purchase', async () => {
     const event = await createEvent(5);
 
-    (withRetry as jest.Mock).mockResolvedValue({
+    (blockchainService.mintTicketOnChain as jest.Mock).mockResolvedValue({
       tokenId: '1',
       txHash: '0xintegrationTxHash',
       blockNumber: 1000,

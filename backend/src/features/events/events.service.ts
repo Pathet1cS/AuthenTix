@@ -6,7 +6,8 @@ import { UploadFile, uploadJsonToIpfs } from '@/shared/utils/ipfs';
 import { buildEventMetadata, uploadEventAssets } from './event.metadata';
 import { createError } from '@/shared/utils/appError';
 import { getNextSequence } from '@/shared/models/counter.model';
-import { blockchainService, withRetry } from '@/shared/services/blockchain.service';
+import { blockchainService } from '@/shared/services/blockchain.service';
+import { isTxOutcomeUnknown } from '@/shared/services/txOutcome';
 
 export interface CreateEventServiceParams {
   organizerId: string;
@@ -72,31 +73,42 @@ export async function createEventService(params: CreateEventServiceParams): Prom
     status: 'draft',
   });
 
+  const onChainEventId = await getNextSequence('onChainEventId');
+  const maxResalePriceInWei = ethers.parseEther(params.maxResalePrice.toString());
+  const saleDeadlineTimestamp = Math.floor(new Date(params.saleDeadline).getTime() / 1000);
+
+  // If registration fails the event stays `draft`. The relayer already retries the
+  // broadcast of one signed transaction; retrying the whole call here would re-send
+  // createEvent and revert with "Event ID already exists" (AUDIT-05).
+  let onChainTxHash: string;
   try {
-    const onChainEventId = await getNextSequence('onChainEventId');
-    const maxResalePriceInWei = ethers.parseEther(params.maxResalePrice.toString());
-    const saleDeadlineTimestamp = Math.floor(new Date(params.saleDeadline).getTime() / 1000);
-
-    const { txHash: onChainTxHash } = await withRetry(() =>
-      blockchainService.registerEventOnChain({
-        onChainEventId,
-        maxResalePrice: maxResalePriceInWei,
-        saleDeadline: saleDeadlineTimestamp,
-        totalCapacity: params.totalCapacity,
-      }),
-    );
-
-    newEvent.status = 'active';
-    newEvent.onChainEventId = onChainEventId;
-    newEvent.onChainTxHash = onChainTxHash;
-    await newEvent.save();
-
-    return newEvent;
+    ({ txHash: onChainTxHash } = await blockchainService.registerEventOnChain({
+      onChainEventId,
+      maxResalePrice: maxResalePriceInWei,
+      saleDeadline: saleDeadlineTimestamp,
+      totalCapacity: params.totalCapacity,
+    }));
   } catch (error) {
-    // If on-chain registration fails, the draft event remains draft,
-    // preventing an orphaned on-chain event without a Web2 record.
+    if (isTxOutcomeUnknown(error)) {
+      // Keep the id and hash on the draft so an admin can activate it once the tx is mined.
+      newEvent.onChainEventId = onChainEventId;
+      newEvent.onChainTxHash = error.txHash;
+      await newEvent.save().catch(() => undefined);
+      console.error('[ADMIN_ALERT_EVENT_REGISTRATION_UNCONFIRMED]', {
+        eventId: newEvent._id.toString(),
+        onChainEventId,
+        txHash: error.txHash,
+      });
+    }
     throw error;
   }
+
+  newEvent.status = 'active';
+  newEvent.onChainEventId = onChainEventId;
+  newEvent.onChainTxHash = onChainTxHash;
+  await newEvent.save();
+
+  return newEvent;
 }
 
 export interface GetEventsServiceQuery {
