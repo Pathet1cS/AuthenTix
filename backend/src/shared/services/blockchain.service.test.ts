@@ -280,6 +280,20 @@ describe('Blockchain Service & withRetry', () => {
         expect(mockProvider.broadcastTransaction.mock.calls.map((c: any[]) => c[0])).toEqual([rawFor(7), rawFor(8)]);
       });
 
+      it('re-reads the node nonce after a receipt timeout, so a dropped nonce is filled', async () => {
+        // The first tx (nonce 7) is never mined; the node still reports 7 as next.
+        mockProvider.getTransactionReceipt.mockImplementation(async (hash: string) =>
+          hash === hashFor(7) && mockSigner.getNonce.mock.calls.length < 2 ? null : { status: 1, blockNumber: 1, logs: [] },
+        );
+        mockSigner.getNonce.mockResolvedValue(7);
+
+        await expect(service.registerEventOnChain(params)).rejects.toBeInstanceOf(TxOutcomeUnknownError);
+        await service.registerEventOnChain(params);
+
+        expect(mockSigner.getNonce).toHaveBeenCalledTimes(2);
+        expect(mockProvider.broadcastTransaction).toHaveBeenLastCalledWith(rawFor(7));
+      });
+
       it('re-reads the node nonce after a clash only once nothing else is in flight', async () => {
         // A is rejected (nonce taken elsewhere) while B still holds nonce 8 unbroadcast.
         let releaseB!: () => void;

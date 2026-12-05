@@ -121,6 +121,14 @@ class RelayerNonceManager {
     this.inFlight--;
     this.stale = true;
   }
+
+  /**
+   * A broadcast transaction was never mined; it may have been dropped. Re-read the
+   * node's pending nonce at the next quiet moment so a dropped nonce is filled.
+   */
+  requestResync(): void {
+    this.stale = true;
+  }
 }
 
 export class BlockchainService {
@@ -229,7 +237,12 @@ export class BlockchainService {
       await this.sleep(attempt);
     }
 
-    return { txHash, receipt: await this.waitForReceipt(txHash) };
+    try {
+      return { txHash, receipt: await this.waitForReceipt(txHash) };
+    } catch (error) {
+      this.nonces.requestResync();
+      throw error;
+    }
   }
 
   /**

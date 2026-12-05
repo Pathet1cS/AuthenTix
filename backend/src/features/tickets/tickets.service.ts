@@ -72,6 +72,7 @@ export async function purchaseTicketService(
         timestamp: new Date(),
         status: 'PENDING_MINT',
         paymentTxHash: paymentHash,
+        eventId: event._id,
       });
     } catch (error) {
       if (isDuplicateKeyError(error)) {
@@ -92,7 +93,17 @@ export async function purchaseTicketService(
     });
 
   try {
-    const held = await Ticket.countDocuments({ eventId: event._id, ownerWallet: normalizedWallet });
+    // Unconfirmed mints (sent, real hash, no Ticket yet) count too, so retrying after
+    // a "not yet confirmed" error cannot mint past the limit.
+    const held =
+      (await Ticket.countDocuments({ eventId: event._id, ownerWallet: normalizedWallet })) +
+      (await Transaction.countDocuments({
+        eventId: event._id,
+        toWallet: normalizedWallet,
+        type: 'mint',
+        status: 'PENDING_MINT',
+        txHash: /^0x/,
+      }));
     if (held >= MAX_TICKETS_PER_WALLET) {
       throw createError(
         `Ticket limit reached: at most ${MAX_TICKETS_PER_WALLET} tickets per wallet for this event`,
@@ -215,9 +226,6 @@ export async function purchaseTicketService(
         mintTxHash: error.txHash,
         timestamp: new Date().toISOString(),
       });
-      // Hand the seat back: the listener decrements quota when (if) it indexes this
-      // mint, so the count is right whether the transaction lands or is dropped.
-      await releaseSeat(event._id);
       await recordUnconfirmedMint(error.txHash, paymentHash, {
         txHash: error.txHash,
         type: 'mint',
@@ -227,8 +235,14 @@ export async function purchaseTicketService(
         price: event.ticketPrice,
         timestamp: new Date(),
         status: 'PENDING_MINT',
+        eventId: event._id,
       }).catch((dbError) =>
         console.error('[ADMIN_ALERT_MINT_UNCONFIRMED] Could not record the pending mint:', dbError),
+      );
+      // Hand the seat back: the listener decrements quota when (if) it indexes this
+      // mint, so the count is right whether the transaction lands or is dropped.
+      await releaseSeat(event._id).catch((dbError) =>
+        console.error('[ADMIN_ALERT_MINT_UNCONFIRMED] Could not release the seat:', dbError),
       );
       throw createError(
         'Mint transaction sent but not yet confirmed. Queued as PENDING_MINT for recovery.',
@@ -560,11 +574,16 @@ export async function fulfillResalePurchaseService(
       resalePrice: null,
       listingTxHash: '',
       lastTransferTxHash: data.txHash,
+      blockNumber: verifyResult.blockNumber,
     },
     { new: true },
   );
 
   if (updatedTicket) return updatedTicket;
+
+  // The listener may have applied this transfer itself in the meantime.
+  const current = await Ticket.findOne({ tokenId: data.tokenId });
+  if (current?.lastTransferTxHash === data.txHash) return current;
 
   // MongoDB disagrees with the verified sale (for example the listing call never
   // reached the API). The listener skips this transfer because the claim row now
@@ -585,6 +604,7 @@ export async function fulfillResalePurchaseService(
         resalePrice: null,
         listingTxHash: '',
         lastTransferTxHash: data.txHash,
+        blockNumber: verifyResult.blockNumber,
       },
       { new: true },
     );
@@ -723,30 +743,11 @@ export async function verifyTicketService(
     throw createError('On-chain owner does not match ticket holder', 403);
   }
 
+  let markResult: { txHash: string; blockNumber: number; alreadyUsed: boolean };
   try {
     // The relayer retries the broadcast itself; retrying the whole call could
     // re-send markUsed while the first transaction is still pending.
-    const markResult = await blockchainService.markUsedOnChain(payload.tokenId);
-
-    if (!markResult.alreadyUsed) {
-      await Transaction.create({
-        txHash: markResult.txHash,
-        type: 'redeem',
-        tokenId: payload.tokenId,
-        fromWallet: normalizedWallet,
-        toWallet: ethers.ZeroAddress,
-        price: 0,
-        timestamp: new Date(),
-        status: 'SUCCESS',
-      });
-    }
-
-    return {
-      tokenId: payload.tokenId,
-      isUsed: true,
-      usedAt: lockedTicket.usedAt as Date,
-      txHash: markResult.txHash,
-    };
+    markResult = await blockchainService.markUsedOnChain(payload.tokenId);
   } catch (error: any) {
     if (isTxOutcomeUnknown(error)) {
       // The redemption was sent and may still land. Keep the ticket locked as used:
@@ -786,6 +787,35 @@ export async function verifyTicketService(
 
     throw createError('Failed to record redemption on-chain after retries', 502);
   }
+
+  if (markResult.alreadyUsed) {
+    // The relayer no longer re-sends markUsed, so this revert means the ticket was
+    // redeemed before this scan. Keep it locked as used and refuse entry.
+    throw createError('Ticket has already been used', 409);
+  }
+
+  try {
+    await Transaction.create({
+      txHash: markResult.txHash,
+      type: 'redeem',
+      tokenId: payload.tokenId,
+      fromWallet: normalizedWallet,
+      toWallet: ethers.ZeroAddress,
+      price: 0,
+      timestamp: new Date(),
+      status: 'SUCCESS',
+    });
+  } catch (error) {
+    // The listener already recorded this redemption.
+    if (!isDuplicateKeyError(error)) throw error;
+  }
+
+  return {
+    tokenId: payload.tokenId,
+    isUsed: true,
+    usedAt: lockedTicket.usedAt as Date,
+    txHash: markResult.txHash,
+  };
 }
 
 export interface TicketHistoryItem {

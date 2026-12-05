@@ -10,6 +10,8 @@ export interface ITransaction extends Document {
   timestamp: Date;
   status: 'SUCCESS' | 'PENDING_MINT' | 'FAILED';
   paymentTxHash?: string;
+  /** Set on purchase rows (claims and unconfirmed mints); older rows have none. */
+  eventId?: mongoose.Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -63,10 +65,15 @@ const transactionSchema = new Schema<ITransaction>(
       lowercase: true,
       trim: true,
     },
+    eventId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Event',
+    },
   },
   { timestamps: true },
 );
 
 transactionSchema.index({ tokenId: 1, status: 1, timestamp: 1 });
+transactionSchema.index({ eventId: 1, toWallet: 1, status: 1 }, { sparse: true });
 
 export const Transaction = mongoose.model<ITransaction>('Transaction', transactionSchema);

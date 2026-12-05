@@ -256,6 +256,28 @@ describe('Ticket Purchase Service', () => {
       consoleSpy.mockRestore();
     });
 
+    it('counts an unconfirmed mint toward the limit, so a retry cannot mint past it', async () => {
+      const event = await createTestEvent({ ticketPrice: 0 });
+      await giveTickets(event._id, MAX_TICKETS_PER_WALLET - 1);
+      await Transaction.create({
+        txHash: '0x' + 'c'.repeat(64),
+        type: 'mint',
+        tokenId: '0',
+        fromWallet: ethers.ZeroAddress,
+        toWallet: buyerWallet,
+        price: 0,
+        timestamp: new Date(),
+        status: 'PENDING_MINT',
+        eventId: event._id,
+      });
+
+      await expect(purchaseTicketService(buyerWallet, event._id.toString())).rejects.toMatchObject({
+        statusCode: 400,
+        message: expect.stringContaining('Ticket limit reached'),
+      });
+      expect(blockchainService.mintTicketOnChain).not.toHaveBeenCalled();
+    });
+
     it('allows a wallet below the limit', async () => {
       const event = await createTestEvent({ ticketPrice: 0 });
       await giveTickets(event._id, MAX_TICKETS_PER_WALLET - 1);
@@ -1148,7 +1170,7 @@ describe('Ticket Purchase Service', () => {
       expect(tx?.status).toBe('SUCCESS');
     });
 
-    it('should succeed without a duplicate transaction when markUsed reports alreadyUsed', async () => {
+    it('refuses entry for a ticket already used on-chain and keeps it locked', async () => {
       await createTestTicket();
       (blockchainService.markUsedOnChain as jest.Mock).mockResolvedValue({
         txHash: '',
@@ -1156,13 +1178,47 @@ describe('Ticket Purchase Service', () => {
         alreadyUsed: true,
       });
 
-      const result = await verifyTicketService(buildPayload());
+      await expect(verifyTicketService(buildPayload())).rejects.toMatchObject({
+        statusCode: 409,
+        message: 'Ticket has already been used',
+      });
 
-      expect(result.isUsed).toBe(true);
       expect(await Transaction.countDocuments({ tokenId: '900' })).toBe(0);
+      expect((await Ticket.findOne({ tokenId: '900' }))?.isUsed).toBe(true);
+    });
 
-      const ticket = await Ticket.findOne({ tokenId: '900' });
-      expect(ticket?.isUsed).toBe(true);
+    it('keeps the ticket locked when the redemption is sent but unconfirmed', async () => {
+      await createTestTicket();
+      const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
+      (blockchainService.markUsedOnChain as jest.Mock).mockRejectedValue(new TxOutcomeUnknownError('0xredeemSent'));
+
+      await expect(verifyTicketService(buildPayload())).rejects.toMatchObject({ statusCode: 502 });
+
+      expect(blockchainService.markUsedOnChain).toHaveBeenCalledTimes(1);
+      expect((await Ticket.findOne({ tokenId: '900' }))?.isUsed).toBe(true);
+      consoleSpy.mockRestore();
+    });
+
+    it('succeeds when the listener already recorded the redemption row', async () => {
+      await createTestTicket();
+      await Transaction.create({
+        txHash: '0xredeemTxHash',
+        type: 'redeem',
+        tokenId: '900',
+        fromWallet: buyerWallet,
+        toWallet: ethers.ZeroAddress,
+        price: 0,
+        timestamp: new Date(),
+        status: 'SUCCESS',
+      });
+      (blockchainService.markUsedOnChain as jest.Mock).mockResolvedValue({
+        txHash: '0xredeemTxHash',
+        blockNumber: 5,
+        alreadyUsed: false,
+      });
+
+      await expect(verifyTicketService(buildPayload())).resolves.toMatchObject({ isUsed: true });
+      expect((await Ticket.findOne({ tokenId: '900' }))?.isUsed).toBe(true);
     });
   });
 
