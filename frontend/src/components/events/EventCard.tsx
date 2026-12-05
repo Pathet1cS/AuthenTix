@@ -3,47 +3,19 @@
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { MapPin, Clock, ArrowRight, Sparkles } from "lucide-react";
-import { EventItem } from "@/lib/mockData";
+import type { EventView } from "@/lib/views";
+import { formatEth, formatTime } from "@/lib/format";
+import { Poster } from "@/components/ui/PageState";
 
 interface EventCardProps {
-  event: EventItem;
+  event: EventView;
 }
 
 export function EventCard({ event }: EventCardProps) {
-  const sold = event.totalCapacity - event.remainingQuota;
-  const soldPercent = Math.min(100, Math.round((sold / event.totalCapacity) * 100));
-
-  const parseDate = (dateStr: string) => {
-    try {
-      const parts = dateStr.split("-");
-      if (parts.length === 3) {
-        const dateObj = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
-        const month = dateObj.toLocaleString("en-US", { month: "short" }).toUpperCase();
-        const day = dateObj.getDate();
-        return { month, day };
-      }
-    } catch {
-      // Fallback
-    }
-    return { month: "AUG", day: "24" };
-  };
-
-  const { month, day } = parseDate(event.date);
-
-  const getCategoryColor = (category: string) => {
-    switch (category) {
-      case "Tech":
-        return "bg-cyan-500/10 text-cyan-400 border-cyan-500/30";
-      case "Concerts":
-        return "bg-purple-500/10 text-purple-400 border-purple-500/30";
-      case "Gaming":
-        return "bg-emerald-500/10 text-emerald-400 border-emerald-500/30";
-      case "Festivals":
-        return "bg-amber-500/10 text-amber-400 border-amber-500/30";
-      default:
-        return "bg-indigo-500/10 text-indigo-400 border-indigo-500/30";
-    }
-  };
+  const { sold, soldPercent } = event;
+  const date = new Date(event.eventDate);
+  const month = date.toLocaleString("en-US", { month: "short" }).toUpperCase();
+  const day = date.getDate();
 
   return (
     <motion.div
@@ -56,7 +28,7 @@ export function EventCard({ event }: EventCardProps) {
     >
       {/* Poster Image Container */}
       <div className="relative w-full h-52 overflow-hidden bg-gray-900">
-        <img
+        <Poster
           src={event.posterUrl}
           alt={event.title}
           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
@@ -75,29 +47,26 @@ export function EventCard({ event }: EventCardProps) {
 
         {/* Category Badge & Status Overlay */}
         <div className="absolute top-3 right-3 flex items-center gap-2">
-          {event.status === "SOLD_OUT" && (
+          {event.phase === "SOLD_OUT" && (
             <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-500/20 text-rose-400 border border-rose-500/40 backdrop-blur-md">
               SOLD OUT
             </span>
           )}
-          {event.status === "ONGOING" && (
-            <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 backdrop-blur-md animate-pulse">
-              LIVE NOW
+          {event.phase === "SALES_CLOSED" && (
+            <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-400 border border-amber-500/40 backdrop-blur-md">
+              SALES CLOSED
             </span>
           )}
-          <span
-            className={`px-3 py-1 rounded-full text-xs font-medium border backdrop-blur-md ${getCategoryColor(
-              event.category
-            )}`}
-          >
-            {event.category}
-          </span>
+          {event.phase === "ENDED" && (
+            <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-gray-500/20 text-gray-300 border border-gray-500/40 backdrop-blur-md">
+              ENDED
+            </span>
+          )}
         </div>
 
-        {/* Organizer tag */}
         <div className="absolute bottom-3 left-3 right-3 flex items-center text-xs text-gray-300/90 font-medium truncate">
           <Sparkles className="w-3.5 h-3.5 text-emerald-400 mr-1.5 flex-shrink-0" />
-          <span className="truncate">{event.organizerName}</span>
+          <span className="truncate">On-chain event #{event.onChainEventId ?? "pending"}</span>
         </div>
       </div>
 
@@ -118,7 +87,7 @@ export function EventCard({ event }: EventCardProps) {
           </div>
           <div className="flex items-center gap-2 truncate">
             <Clock className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
-            <span>{event.time}</span>
+            <span>{formatTime(event.eventDate)}</span>
           </div>
         </div>
 
@@ -154,10 +123,7 @@ export function EventCard({ event }: EventCardProps) {
             <span className="text-xs text-gray-400 block">Price</span>
             <div className="flex items-baseline gap-1.5">
               <span className="text-base font-bold text-emerald-400">
-                {event.ticketPriceEth} ETH
-              </span>
-              <span className="text-xs text-gray-400 font-mono">
-                ≈ ${event.ticketPriceUsd.toFixed(2)}
+                {event.ticketPriceEth > 0 ? `${formatEth(event.ticketPriceEth)} ETH` : "Free"}
               </span>
             </div>
           </div>

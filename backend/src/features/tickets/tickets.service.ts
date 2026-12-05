@@ -27,6 +27,85 @@ export interface PurchaseTicketResult {
  */
 export const MAX_TICKETS_PER_WALLET = 4;
 
+/**
+ * Tickets the wallet holds for the event, plus mints that were sent but not yet
+ * confirmed (a real hash, no Ticket row yet). Shared by the purchase limit check
+ * and the pre-payment eligibility check so the two can never disagree.
+ */
+async function countHeldTickets(eventId: unknown, normalizedWallet: string): Promise<number> {
+  return (
+    (await Ticket.countDocuments({ eventId, ownerWallet: normalizedWallet })) +
+    (await Transaction.countDocuments({
+      eventId,
+      toWallet: normalizedWallet,
+      type: 'mint',
+      status: 'PENDING_MINT',
+      txHash: /^0x/,
+    }))
+  );
+}
+
+export interface PurchaseEligibility {
+  eventId: string;
+  held: number;
+  maxPerWallet: number;
+  canPurchase: boolean;
+  /** Why the purchase would be rejected; null when `canPurchase` is true. */
+  reason: string | null;
+  ticketPrice: number;
+  /** Address the buyer pays before calling purchase; null for free events. */
+  payeeWallet: string | null;
+}
+
+/**
+ * The checks `purchaseTicketService` runs after payment, run before it, so the
+ * frontend never asks a buyer to pay for a ticket that would be refused. Advisory
+ * only: the purchase call re-checks everything.
+ */
+export async function getPurchaseEligibilityService(
+  buyerWallet: string,
+  eventId: string,
+): Promise<PurchaseEligibility> {
+  const normalizedWallet = buyerWallet.trim().toLowerCase();
+  const event = await Event.findById(eventId);
+  if (!event) {
+    throw createError('Event not found', 404);
+  }
+
+  const held = await countHeldTickets(event._id, normalizedWallet);
+
+  let payeeWallet: string | null = null;
+  if (event.ticketPrice > 0) {
+    const organizer = await User.findById(event.organizerId).select('walletAddress').lean();
+    payeeWallet = organizer?.walletAddress.toLowerCase() ?? null;
+  }
+
+  let reason: string | null = null;
+  if (held >= MAX_TICKETS_PER_WALLET) {
+    reason = `Ticket limit reached: at most ${MAX_TICKETS_PER_WALLET} tickets per wallet for this event`;
+  } else if (event.status === 'soldout' || event.remainingQuota <= 0) {
+    reason = 'Event is sold out';
+  } else if (event.status !== 'active') {
+    reason = 'Event is not active for ticket purchase';
+  } else if (new Date() > new Date(event.saleDeadline)) {
+    reason = 'Ticket sale deadline has passed';
+  } else if (event.onChainEventId === undefined || event.onChainEventId === null) {
+    reason = 'Event is not yet registered on-chain';
+  } else if (event.ticketPrice > 0 && !payeeWallet) {
+    reason = 'Event organizer wallet not found';
+  }
+
+  return {
+    eventId: event._id.toString(),
+    held,
+    maxPerWallet: MAX_TICKETS_PER_WALLET,
+    canPurchase: reason === null,
+    reason,
+    ticketPrice: event.ticketPrice,
+    payeeWallet,
+  };
+}
+
 export async function purchaseTicketService(
   buyerWallet: string,
   eventId: string,
@@ -95,15 +174,7 @@ export async function purchaseTicketService(
   try {
     // Unconfirmed mints (sent, real hash, no Ticket yet) count too, so retrying after
     // a "not yet confirmed" error cannot mint past the limit.
-    const held =
-      (await Ticket.countDocuments({ eventId: event._id, ownerWallet: normalizedWallet })) +
-      (await Transaction.countDocuments({
-        eventId: event._id,
-        toWallet: normalizedWallet,
-        type: 'mint',
-        status: 'PENDING_MINT',
-        txHash: /^0x/,
-      }));
+    const held = await countHeldTickets(event._id, normalizedWallet);
     if (held >= MAX_TICKETS_PER_WALLET) {
       throw createError(
         `Ticket limit reached: at most ${MAX_TICKETS_PER_WALLET} tickets per wallet for this event`,
