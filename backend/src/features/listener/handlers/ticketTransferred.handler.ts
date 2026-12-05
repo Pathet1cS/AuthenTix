@@ -41,6 +41,30 @@ export async function handleTicketTransferred(
   // (either already processed by this handler, or by the resale API flow)
   const existingTx = await Transaction.findOne({ txHash });
   if (existingTx) {
+    // The resale API writes its row before it updates the ticket and may fail to
+    // update it. If the ticket does not show this transfer yet and the transfer is
+    // newer than the ticket's last known block, apply the ownership change here.
+    const current = await Ticket.findOne({ tokenId: tokenIdStr });
+    const missed =
+      existingTx.type === 'resell' &&
+      current !== null &&
+      current.lastTransferTxHash !== txHash &&
+      blockNumber > (current.blockNumber ?? 0);
+    if (missed) {
+      await Ticket.updateOne(
+        { _id: current._id, lastTransferTxHash: { $ne: txHash } },
+        {
+          ownerWallet: toLower,
+          lastTransferTxHash: txHash,
+          blockNumber,
+          isListed: false,
+          resalePrice: null,
+          listingTxHash: '',
+        },
+      );
+      console.log(`[TicketTransferred] Applied missed resale: tokenId=${tokenIdStr}, txHash=${txHash}`);
+      return;
+    }
     console.log(
       `[TicketTransferred] Already processed: tokenId=${tokenIdStr}, txHash=${txHash}, type=${existingTx.type}`,
     );

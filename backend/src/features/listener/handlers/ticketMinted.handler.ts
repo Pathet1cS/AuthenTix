@@ -70,17 +70,21 @@ export async function handleTicketMinted(
   );
 
   // Upsert Transaction audit log
+  // The price is only known to the purchase API: keep the one it recorded (a
+  // PENDING_MINT row it wrote under this hash) and use 0 only for a new row.
   await Transaction.findOneAndUpdate(
     { txHash },
     {
-      txHash,
-      type: 'mint',
-      tokenId: tokenIdStr,
-      fromWallet: ethers.ZeroAddress,
-      toWallet: ownerLower,
-      price: 0,
-      timestamp: new Date(blockTimestamp * 1000),
-      status: 'SUCCESS',
+      $set: {
+        txHash,
+        type: 'mint',
+        tokenId: tokenIdStr,
+        fromWallet: ethers.ZeroAddress,
+        toWallet: ownerLower,
+        timestamp: new Date(blockTimestamp * 1000),
+        status: 'SUCCESS',
+      },
+      $setOnInsert: { price: 0 },
     },
     { upsert: true },
   );

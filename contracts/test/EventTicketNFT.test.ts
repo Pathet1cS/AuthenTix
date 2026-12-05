@@ -44,6 +44,14 @@ describe("EventTicketNFT Smart Contract", function () {
       expect(await ticketContract.hasRole(ORGANIZER_ROLE, organizer.address)).to.be.true;
     });
 
+    it("should let the minter relayer register events (AUDIT-10)", async function () {
+      const ORGANIZER_ROLE = await ticketContract.ORGANIZER_ROLE();
+      expect(await ticketContract.hasRole(ORGANIZER_ROLE, minterRelayer.address)).to.be.true;
+      await expect(
+        ticketContract.connect(minterRelayer).createEvent(eventId, maxResalePrice, saleDeadline, totalSupply)
+      ).to.emit(ticketContract, "EventCreated");
+    });
+
     it("should revert if initialized with zero address", async function () {
       const Factory = await ethers.getContractFactory("EventTicketNFT");
       await expect(Factory.deploy(ethers.ZeroAddress, minterRelayer.address)).to.be.revertedWith("Invalid admin address");
@@ -145,6 +153,30 @@ describe("EventTicketNFT Smart Contract", function () {
       // Seller received ETH
       const finalSellerBalance = await ethers.provider.getBalance(buyer1.address);
       expect(finalSellerBalance - initialSellerBalance).to.equal(listingPrice);
+    });
+
+    it("should block direct transfers so the resale cap cannot be bypassed (AUDIT-02)", async function () {
+      await expect(
+        ticketContract.connect(buyer1).transferFrom(buyer1.address, buyer2.address, 1)
+      ).to.be.revertedWith("Use marketplace");
+      await expect(
+        ticketContract
+          .connect(buyer1)
+          ["safeTransferFrom(address,address,uint256)"](buyer1.address, buyer2.address, 1)
+      ).to.be.revertedWith("Use marketplace");
+
+      // An approved operator cannot move it either.
+      await ticketContract.connect(buyer1).approve(buyer2.address, 1);
+      await expect(
+        ticketContract.connect(buyer2).transferFrom(buyer1.address, buyer2.address, 1)
+      ).to.be.revertedWith("Use marketplace");
+      expect(await ticketContract.ownerOf(1)).to.equal(buyer1.address);
+
+      // The marketplace path still moves the ticket.
+      const listingPrice = ethers.parseEther("0.04");
+      await ticketContract.connect(buyer1).createListing(1, listingPrice);
+      await ticketContract.connect(buyer2).buyResoldTicket(1, { value: listingPrice });
+      expect(await ticketContract.ownerOf(1)).to.equal(buyer2.address);
     });
   });
 

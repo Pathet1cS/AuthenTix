@@ -1,7 +1,8 @@
 import { setupTestDB, teardownTestDB, clearCollections } from './__tests__/setup';
 import { UsedNonce } from './nonce.model';
 
-beforeAll(async () => { await setupTestDB(); }, 30_000);
+// init() waits for the unique index; without it the duplicate test races the index build.
+beforeAll(async () => { await setupTestDB(); await UsedNonce.init(); }, 30_000);
 afterAll(async () => { await teardownTestDB(); });
 afterEach(async () => { await clearCollections(); });
 

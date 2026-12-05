@@ -10,6 +10,7 @@ import {
   getEventsService,
   getEventByIdService,
 } from './events.service';
+import { TxOutcomeUnknownError } from '@/shared/services/txOutcome';
 
 jest.mock('@/shared/services/blockchain.service', () => ({
   blockchainService: {
@@ -197,6 +198,37 @@ describe('events.service', () => {
       expect(saved).not.toBeNull();
       expect(saved?.status).toBe('draft');
       expect(saved?.onChainEventId).toBeUndefined();
+    });
+
+    it('keeps an unconfirmed registration as draft with its tx hash and does not re-send (AUDIT-05)', async () => {
+      const organizerId = new mongoose.Types.ObjectId().toString();
+      const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
+      (blockchainService.registerEventOnChain as jest.Mock).mockClear();
+      (blockchainService.registerEventOnChain as jest.Mock).mockRejectedValueOnce(
+        new TxOutcomeUnknownError('0xsentbutunconfirmed'),
+      );
+
+      await expect(
+        createEventService({
+          organizerId,
+          name: 'Unconfirmed Event',
+          description: 'Receipt lost',
+          location: 'Bandung',
+          eventDate: new Date(Date.now() + 86400000),
+          saleDeadline: new Date(Date.now() + 43200000),
+          ticketPrice: 0.1,
+          maxResalePrice: 0.2,
+          totalCapacity: 100,
+          posterCID: 'QmPosterUnknown',
+        }),
+      ).rejects.toBeInstanceOf(TxOutcomeUnknownError);
+
+      expect(blockchainService.registerEventOnChain).toHaveBeenCalledTimes(1);
+      const saved = await Event.findOne({ name: 'Unconfirmed Event' });
+      expect(saved?.status).toBe('draft');
+      expect(saved?.onChainTxHash).toBe('0xsentbutunconfirmed');
+      expect(saved?.onChainEventId).toEqual(expect.any(Number));
+      consoleSpy.mockRestore();
     });
   });
 

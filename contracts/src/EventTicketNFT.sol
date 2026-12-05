@@ -94,6 +94,8 @@ contract EventTicketNFT is ERC721URIStorage, AccessControl, Pausable, Reentrancy
         _grantRole(DEFAULT_ADMIN_ROLE, defaultAdmin);
         _grantRole(ORGANIZER_ROLE, defaultAdmin);
         _grantRole(MINTER_ROLE, minterRelayer);
+        // The backend relayer registers events via createEvent (AUDIT-10).
+        _grantRole(ORGANIZER_ROLE, minterRelayer);
 
         _nextTokenId = 1;
     }
@@ -254,6 +256,17 @@ contract EventTicketNFT is ERC721URIStorage, AccessControl, Pausable, Reentrancy
      */
     function unpause() external onlyRole(DEFAULT_ADMIN_ROLE) {
         _unpause();
+    }
+
+    /**
+     * @notice Block direct wallet-to-wallet transfers (AUDIT-02).
+     * Public transferFrom/safeTransferFrom pass the caller as `auth`; minting and
+     * the marketplace's internal _transfer pass address(0). Forcing every change
+     * of owner through buyResoldTicket keeps the resale price cap and deadline.
+     */
+    function _update(address to, uint256 tokenId, address auth) internal override returns (address) {
+        require(auth == address(0), "Use marketplace");
+        return super._update(to, tokenId, auth);
     }
 
     /**

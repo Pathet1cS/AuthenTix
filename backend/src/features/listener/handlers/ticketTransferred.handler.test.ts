@@ -176,6 +176,84 @@ describe('handleTicketTransferred', () => {
     expect(transactions[0].type).toBe('resell'); // Not overwritten with 'transfer'
   });
 
+  it('applies a resale whose API row exists but whose ticket update never happened', async () => {
+    const eventDoc = await createTestEvent();
+    await Ticket.create({
+      tokenId: '1',
+      eventId: eventDoc._id,
+      ownerWallet: '0xalice',
+      tokenURI: 'ipfs://token1',
+      mintTxHash: '0xmint',
+      blockNumber: 1000,
+      isListed: true,
+    });
+    await Transaction.create({
+      txHash: '0xresale',
+      type: 'resell',
+      tokenId: '1',
+      fromWallet: '0xalice',
+      toWallet: '0xbob',
+      price: 0.06,
+      timestamp: new Date(),
+      status: 'SUCCESS',
+    });
+
+    await handleTicketTransferred(
+      {
+        eventName: 'TicketTransferred',
+        args: { tokenId: 1n, from: '0xAlice', to: '0xBob' },
+        blockNumber: 1050,
+        blockHash: '0xdef',
+        transactionHash: '0xresale',
+        logIndex: 1,
+      },
+      mockProvider,
+    );
+
+    const ticket = await Ticket.findOne({ tokenId: '1' });
+    expect(ticket?.ownerWallet).toBe('0xbob');
+    expect(ticket?.isListed).toBe(false);
+    expect(ticket?.lastTransferTxHash).toBe('0xresale');
+    expect(await Transaction.countDocuments({ txHash: '0xresale' })).toBe(1);
+  });
+
+  it('does not replay an older resale over a newer owner', async () => {
+    const eventDoc = await createTestEvent();
+    await Ticket.create({
+      tokenId: '1',
+      eventId: eventDoc._id,
+      ownerWallet: '0xcarol',
+      tokenURI: 'ipfs://token1',
+      mintTxHash: '0xmint',
+      blockNumber: 1100,
+      lastTransferTxHash: '0xnewer',
+    });
+    await Transaction.create({
+      txHash: '0xolder',
+      type: 'resell',
+      tokenId: '1',
+      fromWallet: '0xalice',
+      toWallet: '0xbob',
+      price: 0.06,
+      timestamp: new Date(),
+      status: 'SUCCESS',
+    });
+
+    await handleTicketTransferred(
+      {
+        eventName: 'TicketTransferred',
+        args: { tokenId: 1n, from: '0xAlice', to: '0xBob' },
+        blockNumber: 1050,
+        blockHash: '0xdef',
+        transactionHash: '0xolder',
+        logIndex: 1,
+      },
+      mockProvider,
+    );
+
+    expect((await Ticket.findOne({ tokenId: '1' }))?.ownerWallet).toBe('0xcarol');
+  });
+
   it('should throw error if Ticket not found in database', async () => {
     const mockEvent: ParsedEventLog = {
       eventName: 'TicketTransferred',

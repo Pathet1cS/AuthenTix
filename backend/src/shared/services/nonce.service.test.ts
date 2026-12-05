@@ -1,7 +1,9 @@
 import { setupTestDB, teardownTestDB, clearCollections } from '@/shared/models/__tests__/setup';
 import { consumeNonce } from './nonce.service';
+import { UsedNonce } from '@/shared/models/nonce.model';
 
-beforeAll(async () => { await setupTestDB(); }, 30_000);
+// init() waits for the unique index; without it the replay tests race the index build.
+beforeAll(async () => { await setupTestDB(); await UsedNonce.init(); }, 30_000);
 afterAll(async () => { await teardownTestDB(); });
 afterEach(async () => { await clearCollections(); });
 

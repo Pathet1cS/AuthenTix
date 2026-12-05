@@ -2,11 +2,13 @@ import { Event } from '@/shared/models/event.model';
 import { Ticket } from '@/shared/models/ticket.model';
 import { Transaction } from '@/shared/models/transaction.model';
 import { User } from '@/shared/models/user.model';
-import { blockchainService, withRetry } from '@/shared/services/blockchain.service';
+import { blockchainService } from '@/shared/services/blockchain.service';
+import { isTxOutcomeUnknown } from '@/shared/services/txOutcome';
 import { consumeNonce } from '@/shared/services/nonce.service';
 import { verifyWalletSignature } from '@/shared/utils/signature';
 import { createError } from '@/shared/utils/appError';
 import { isDuplicateKeyError } from '@/shared/utils/mongoErrors';
+import { toIpfsUri } from '@/shared/utils/ipfsUri';
 import { VerifyTicketPayload, serializeQrPayload } from './tickets.validation';
 import { ethers } from 'ethers';
 
@@ -14,6 +16,16 @@ export interface PurchaseTicketResult {
   tokenId: string;
   txHash: string;
 }
+
+/**
+ * Most tickets one wallet may hold for one event (AUDIT-01). For paid events the
+ * buyer has already paid by the time this runs, so a rejection keeps the claim row
+ * PENDING_MINT and raises the paid-not-minted alert for a refund; the frontend
+ * should check the limit before asking for payment.
+ * shortcut: a count, not a lock, so parallel requests from one wallet can pass
+ * it together; paid events still cost one payment per ticket.
+ */
+export const MAX_TICKETS_PER_WALLET = 4;
 
 export async function purchaseTicketService(
   buyerWallet: string,
@@ -60,6 +72,7 @@ export async function purchaseTicketService(
         timestamp: new Date(),
         status: 'PENDING_MINT',
         paymentTxHash: paymentHash,
+        eventId: event._id,
       });
     } catch (error) {
       if (isDuplicateKeyError(error)) {
@@ -80,6 +93,24 @@ export async function purchaseTicketService(
     });
 
   try {
+    // Unconfirmed mints (sent, real hash, no Ticket yet) count too, so retrying after
+    // a "not yet confirmed" error cannot mint past the limit.
+    const held =
+      (await Ticket.countDocuments({ eventId: event._id, ownerWallet: normalizedWallet })) +
+      (await Transaction.countDocuments({
+        eventId: event._id,
+        toWallet: normalizedWallet,
+        type: 'mint',
+        status: 'PENDING_MINT',
+        txHash: /^0x/,
+      }));
+    if (held >= MAX_TICKETS_PER_WALLET) {
+      throw createError(
+        `Ticket limit reached: at most ${MAX_TICKETS_PER_WALLET} tickets per wallet for this event`,
+        400,
+      );
+    }
+
     if (event.status === 'soldout' || event.remainingQuota <= 0) {
       throw createError('Event is sold out', 400);
     }
@@ -116,19 +147,19 @@ export async function purchaseTicketService(
     throw error;
   }
 
-  // Execute relayer mint with retry. `minted` lets the catch tell "never minted" from "minted, DB write failed".
+  // Wallets and explorers need an ipfs:// URI; a bare CID cannot be fixed after mint (AUDIT-07).
+  const tokenURI = toIpfsUri(event.metadataCID);
+
+  // The relayer retries only the broadcast of one signed transaction, never the whole
+  // mint, so a lost receipt cannot mint twice (AUDIT-05). `minted` lets the catch tell
+  // "never minted" from "minted, DB write failed".
   let minted: { tokenId: string; txHash: string } | undefined;
   try {
-    const mintResult = await withRetry(
-      () =>
-        blockchainService.mintTicketOnChain({
-          buyerWallet: normalizedWallet,
-          onChainEventId: event.onChainEventId!,
-          metadataURI: event.metadataCID,
-        }),
-      3,
-      500,
-    );
+    const mintResult = await blockchainService.mintTicketOnChain({
+      buyerWallet: normalizedWallet,
+      onChainEventId: event.onChainEventId!,
+      metadataURI: tokenURI,
+    });
     minted = mintResult;
 
     // Success persistence
@@ -137,7 +168,7 @@ export async function purchaseTicketService(
         tokenId: mintResult.tokenId,
         eventId: event._id,
         ownerWallet: normalizedWallet,
-        tokenURI: event.metadataCID,
+        tokenURI,
         mintTxHash: mintResult.txHash,
         lastTransferTxHash: '',
         blockNumber: mintResult.blockNumber,
@@ -185,6 +216,39 @@ export async function purchaseTicketService(
       txHash: mintResult.txHash,
     };
   } catch (error: any) {
+    if (isTxOutcomeUnknown(error)) {
+      // The mint was broadcast but not confirmed: it may still land, so never re-mint.
+      // Recording the real hash lets the listener settle the row when the mint is indexed.
+      console.error('[ADMIN_ALERT_MINT_UNCONFIRMED] Mint sent but not confirmed; do not re-mint:', {
+        buyerWallet: normalizedWallet,
+        eventId: event._id.toString(),
+        paymentTxHash: paymentHash,
+        mintTxHash: error.txHash,
+        timestamp: new Date().toISOString(),
+      });
+      await recordUnconfirmedMint(error.txHash, paymentHash, {
+        txHash: error.txHash,
+        type: 'mint',
+        tokenId: '0',
+        fromWallet: ethers.ZeroAddress,
+        toWallet: normalizedWallet,
+        price: event.ticketPrice,
+        timestamp: new Date(),
+        status: 'PENDING_MINT',
+        eventId: event._id,
+      }).catch((dbError) =>
+        console.error('[ADMIN_ALERT_MINT_UNCONFIRMED] Could not record the pending mint:', dbError),
+      );
+      // Hand the seat back: the listener decrements quota when (if) it indexes this
+      // mint, so the count is right whether the transaction lands or is dropped.
+      await releaseSeat(event._id).catch((dbError) =>
+        console.error('[ADMIN_ALERT_MINT_UNCONFIRMED] Could not release the seat:', dbError),
+      );
+      throw createError(
+        'Mint transaction sent but not yet confirmed. Queued as PENDING_MINT for recovery.',
+        500,
+      );
+    }
     if (paymentHash && minted) {
       // Ticket is on-chain; only the DB settle failed. Must not be refunded or re-minted.
       console.error('[ADMIN_ALERT_PAID_MINTED_UNSETTLED] Ticket minted but payment claim not settled:', {
@@ -240,6 +304,48 @@ export async function purchaseTicketService(
     throw createError(
       'Minting failed after retries. Transaction queued as PENDING_MINT for recovery.',
       500,
+    );
+  }
+}
+
+async function releaseSeat(eventId: unknown): Promise<void> {
+  const restored = await Event.findOneAndUpdate(
+    { _id: eventId },
+    { $inc: { remainingQuota: 1 } },
+    { new: true },
+  );
+  if (restored?.status === 'soldout' && restored.remainingQuota > 0) {
+    await Event.updateOne({ _id: eventId, status: 'soldout' }, { status: 'active' });
+  }
+}
+
+/**
+ * Records a mint that was sent but not confirmed under its real hash, so the
+ * listener settles the row when it indexes the mint.
+ */
+async function recordUnconfirmedMint(
+  mintTxHash: string,
+  paymentHash: string | undefined,
+  freeRow: Record<string, unknown>,
+): Promise<void> {
+  try {
+    if (paymentHash) {
+      await Transaction.updateOne({ paymentTxHash: paymentHash }, { txHash: mintTxHash });
+    } else {
+      await Transaction.create(freeRow);
+    }
+  } catch (error) {
+    if (!isDuplicateKeyError(error)) throw error;
+    // The listener indexed the mint first, so it did land. For a paid purchase,
+    // move the payment link onto that mint and settle it, so it is never refunded.
+    if (!paymentHash) return;
+    const indexed = await Transaction.findOneAndDelete({
+      txHash: mintTxHash,
+      paymentTxHash: { $exists: false },
+    });
+    await Transaction.updateOne(
+      { paymentTxHash: paymentHash },
+      { txHash: mintTxHash, tokenId: indexed?.tokenId ?? '0', status: indexed ? 'SUCCESS' : 'PENDING_MINT' },
     );
   }
 }
@@ -341,17 +447,9 @@ export async function createResaleListingService(
     expectedPriceWei,
   });
 
-  const updatedTicket = await Ticket.findOneAndUpdate(
-    { tokenId: data.tokenId, ownerWallet: normalizedSeller, isListed: false },
-    { isListed: true, resalePrice: data.price, listingTxHash: data.txHash },
-    { new: true },
-  );
-
-  if (!updatedTicket) {
-    throw createError('Ticket is already listed for resale', 409);
-  }
-
-  await Transaction.create({
+  // Claim the tx hash before touching the ticket, so a replayed hash is a 409
+  // and never changes ownership or listing state (AUDIT-04).
+  await claimTxHash({
     txHash: data.txHash,
     type: 'resell',
     tokenId: data.tokenId,
@@ -361,6 +459,17 @@ export async function createResaleListingService(
     timestamp: new Date(),
     status: 'SUCCESS',
   });
+
+  const updatedTicket = await Ticket.findOneAndUpdate(
+    { tokenId: data.tokenId, ownerWallet: normalizedSeller, isListed: false, isUsed: false },
+    { isListed: true, resalePrice: data.price, listingTxHash: data.txHash },
+    { new: true },
+  );
+
+  if (!updatedTicket) {
+    await Transaction.deleteOne({ txHash: data.txHash });
+    throw createError('Ticket cannot be listed: it is already listed, used or no longer yours', 409);
+  }
 
   return updatedTicket;
 }
@@ -404,6 +513,17 @@ export async function cancelResaleListingService(
   return updatedTicket;
 }
 
+async function claimTxHash(row: Record<string, unknown>): Promise<void> {
+  try {
+    await Transaction.create(row);
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      throw createError('Transaction hash already used', 409);
+    }
+    throw error;
+  }
+}
+
 export interface FulfillResalePurchaseData {
   tokenId: string;
   txHash: string;
@@ -432,23 +552,8 @@ export async function fulfillResalePurchaseService(
 
   const priceEth = Number(ethers.formatEther(verifyResult.priceWei));
 
-  const updatedTicket = await Ticket.findOneAndUpdate(
-    { tokenId: data.tokenId, isListed: true },
-    {
-      ownerWallet: normalizedBuyer,
-      isListed: false,
-      resalePrice: null,
-      listingTxHash: '',
-      lastTransferTxHash: data.txHash,
-    },
-    { new: true },
-  );
-
-  if (!updatedTicket) {
-    throw createError('Ticket resale already fulfilled or inactive', 409);
-  }
-
-  await Transaction.create({
+  // Claim first: replaying an older sale hash must not hand the ticket back (AUDIT-04).
+  await claimTxHash({
     txHash: data.txHash,
     type: 'resell',
     tokenId: data.tokenId,
@@ -459,7 +564,55 @@ export async function fulfillResalePurchaseService(
     status: 'SUCCESS',
   });
 
-  return updatedTicket;
+  // The on-chain seller must be the owner MongoDB has listed, so a sale of an
+  // earlier listing cannot be applied to the current one.
+  const updatedTicket = await Ticket.findOneAndUpdate(
+    { tokenId: data.tokenId, isListed: true, ownerWallet: verifyResult.sellerWallet },
+    {
+      ownerWallet: normalizedBuyer,
+      isListed: false,
+      resalePrice: null,
+      listingTxHash: '',
+      lastTransferTxHash: data.txHash,
+      blockNumber: verifyResult.blockNumber,
+    },
+    { new: true },
+  );
+
+  if (updatedTicket) return updatedTicket;
+
+  // The listener may have applied this transfer itself in the meantime.
+  const current = await Ticket.findOne({ tokenId: data.tokenId });
+  if (current?.lastTransferTxHash === data.txHash) return current;
+
+  // MongoDB disagrees with the verified sale (for example the listing call never
+  // reached the API). The listener skips this transfer because the claim row now
+  // exists, so settle it here from the chain: if the buyer owns the ticket on-chain
+  // the sale is current, otherwise it is an old sale being replayed.
+  let onChainOwner: string | null = null;
+  try {
+    onChainOwner = await blockchainService.ownerOfOnChain(data.tokenId);
+  } catch {
+    // Treat an RPC failure as "not proven": reject below.
+  }
+  if (onChainOwner === normalizedBuyer) {
+    const synced = await Ticket.findOneAndUpdate(
+      { tokenId: data.tokenId },
+      {
+        ownerWallet: normalizedBuyer,
+        isListed: false,
+        resalePrice: null,
+        listingTxHash: '',
+        lastTransferTxHash: data.txHash,
+        blockNumber: verifyResult.blockNumber,
+      },
+      { new: true },
+    );
+    if (synced) return synced;
+  }
+
+  await Transaction.deleteOne({ txHash: data.txHash });
+  throw createError('Ticket resale already fulfilled or inactive', 409);
 }
 
 export interface GetResaleMarketplaceQuery {
@@ -590,33 +743,25 @@ export async function verifyTicketService(
     throw createError('On-chain owner does not match ticket holder', 403);
   }
 
+  let markResult: { txHash: string; blockNumber: number; alreadyUsed: boolean };
   try {
-    const markResult = await withRetry(
-      () => blockchainService.markUsedOnChain(payload.tokenId),
-      3,
-      500,
-    );
-
-    if (!markResult.alreadyUsed) {
-      await Transaction.create({
-        txHash: markResult.txHash,
-        type: 'redeem',
+    // The relayer retries the broadcast itself; retrying the whole call could
+    // re-send markUsed while the first transaction is still pending.
+    markResult = await blockchainService.markUsedOnChain(payload.tokenId);
+  } catch (error: any) {
+    if (isTxOutcomeUnknown(error)) {
+      // The redemption was sent and may still land. Keep the ticket locked as used:
+      // unlocking could admit the holder twice. The listener records the redemption
+      // when it is indexed; if it never lands an admin must unlock the ticket.
+      console.error('[ADMIN_ALERT_MARK_USED_UNCONFIRMED] Redemption sent but not confirmed:', {
         tokenId: payload.tokenId,
-        fromWallet: normalizedWallet,
-        toWallet: ethers.ZeroAddress,
-        price: 0,
-        timestamp: new Date(),
-        status: 'SUCCESS',
+        walletAddress: normalizedWallet,
+        txHash: error.txHash,
+        timestamp: new Date().toISOString(),
       });
+      throw createError('Redemption sent but not yet confirmed on-chain; ticket held as used', 502);
     }
 
-    return {
-      tokenId: payload.tokenId,
-      isUsed: true,
-      usedAt: lockedTicket.usedAt as Date,
-      txHash: markResult.txHash,
-    };
-  } catch (error: any) {
     await rollbackLock();
 
     const placeholderTxHash = `pending_redeem_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
@@ -642,6 +787,35 @@ export async function verifyTicketService(
 
     throw createError('Failed to record redemption on-chain after retries', 502);
   }
+
+  if (markResult.alreadyUsed) {
+    // The relayer no longer re-sends markUsed, so this revert means the ticket was
+    // redeemed before this scan. Keep it locked as used and refuse entry.
+    throw createError('Ticket has already been used', 409);
+  }
+
+  try {
+    await Transaction.create({
+      txHash: markResult.txHash,
+      type: 'redeem',
+      tokenId: payload.tokenId,
+      fromWallet: normalizedWallet,
+      toWallet: ethers.ZeroAddress,
+      price: 0,
+      timestamp: new Date(),
+      status: 'SUCCESS',
+    });
+  } catch (error) {
+    // The listener already recorded this redemption.
+    if (!isDuplicateKeyError(error)) throw error;
+  }
+
+  return {
+    tokenId: payload.tokenId,
+    isUsed: true,
+    usedAt: lockedTicket.usedAt as Date,
+    txHash: markResult.txHash,
+  };
 }
 
 export interface TicketHistoryItem {
