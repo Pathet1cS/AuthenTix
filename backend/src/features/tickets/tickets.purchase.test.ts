@@ -153,4 +153,98 @@ describe('POST /api/tickets/purchase Integration', () => {
     expect(res.status).toBe(400);
     expect(res.body.error || res.body.message).toContain('Invalid payment transaction hash');
   });
+  describe('GET /api/tickets/purchase/eligibility/:eventId', () => {
+    const url = (id: string) => `/api/tickets/purchase/eligibility/${id}`;
+
+    it('requires authentication', async () => {
+      const res = await request(app).get(url(new mongoose.Types.ObjectId().toString()));
+      expect(res.status).toBe(401);
+    });
+
+    it('rejects a malformed event id', async () => {
+      const res = await request(app).get(url('nope')).set('Authorization', `Bearer ${buyerToken}`);
+      expect(res.status).toBe(400);
+    });
+
+    it('returns 404 for an unknown event', async () => {
+      const res = await request(app)
+        .get(url(new mongoose.Types.ObjectId().toString()))
+        .set('Authorization', `Bearer ${buyerToken}`);
+      expect(res.status).toBe(404);
+    });
+
+    it('allows a purchase and returns the payee for a paid event', async () => {
+      const event = await createEvent(5);
+      const res = await request(app).get(url(event._id.toString())).set('Authorization', `Bearer ${buyerToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual({
+        eventId: event._id.toString(),
+        held: 0,
+        maxPerWallet: 4,
+        canPurchase: true,
+        reason: null,
+        ticketPrice: 0.1,
+        payeeWallet: '0x9999999999999999999999999999999999999999',
+      });
+    });
+
+    it('counts held tickets and unconfirmed mints toward the 4-ticket limit', async () => {
+      const event = await createEvent(5);
+      for (let i = 0; i < 3; i++) {
+        await Ticket.create({
+          tokenId: `t${i}`,
+          eventId: event._id,
+          ownerWallet: buyerWallet,
+          tokenURI: 'ipfs://x',
+          mintTxHash: `0xmint${i}`,
+          blockNumber: 1,
+        });
+      }
+
+      let res = await request(app).get(url(event._id.toString())).set('Authorization', `Bearer ${buyerToken}`);
+      expect(res.body.data.held).toBe(3);
+      expect(res.body.data.canPurchase).toBe(true);
+
+      await Transaction.create({
+        txHash: '0x' + 'b'.repeat(64),
+        type: 'mint',
+        tokenId: '0',
+        fromWallet: '0x0000000000000000000000000000000000000000',
+        toWallet: buyerWallet,
+        price: 0.1,
+        timestamp: new Date(),
+        status: 'PENDING_MINT',
+        eventId: event._id,
+      });
+
+      res = await request(app).get(url(event._id.toString())).set('Authorization', `Bearer ${buyerToken}`);
+      expect(res.body.data.held).toBe(4);
+      expect(res.body.data.canPurchase).toBe(false);
+      expect(res.body.data.reason).toContain('Ticket limit reached');
+    });
+
+    it('reports a sold-out event as not purchasable', async () => {
+      const event = await createEvent(0);
+      const res = await request(app).get(url(event._id.toString())).set('Authorization', `Bearer ${buyerToken}`);
+      expect(res.body.data.canPurchase).toBe(false);
+      expect(res.body.data.reason).toContain('sold out');
+    });
+
+    it('reports a passed sale deadline', async () => {
+      const event = await createEvent(5);
+      await Event.updateOne({ _id: event._id }, { saleDeadline: new Date(Date.now() - 1000) });
+      const res = await request(app).get(url(event._id.toString())).set('Authorization', `Bearer ${buyerToken}`);
+      expect(res.body.data.canPurchase).toBe(false);
+      expect(res.body.data.reason).toContain('deadline');
+    });
+
+    it('returns no payee for a free event', async () => {
+      const event = await createEvent(5);
+      await Event.updateOne({ _id: event._id }, { ticketPrice: 0, maxResalePrice: 0 });
+      const res = await request(app).get(url(event._id.toString())).set('Authorization', `Bearer ${buyerToken}`);
+      expect(res.body.data.canPurchase).toBe(true);
+      expect(res.body.data.payeeWallet).toBeNull();
+    });
+  });
 });

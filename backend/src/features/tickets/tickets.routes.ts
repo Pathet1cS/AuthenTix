@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   purchaseTicketController,
+  getPurchaseEligibilityController,
   getMyTicketsController,
   createResaleListingController,
   cancelResaleListingController,
@@ -16,6 +17,13 @@ export const ticketsRouter = Router();
 
 // Primary purchase (TASK-BE-06)
 ticketsRouter.post('/purchase', authenticateJWT, purchaseTicketController);
+
+// Pre-payment check (ticket limit, quota, deadline) so buyers never pay for a refused mint
+ticketsRouter.get(
+  '/purchase/eligibility/:eventId',
+  authenticateJWT,
+  getPurchaseEligibilityController,
+);
 
 // User's tickets (TASK-BE-07)
 ticketsRouter.get('/my', authenticateJWT, getMyTicketsController);

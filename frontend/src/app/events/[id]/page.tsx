@@ -26,8 +26,13 @@ import {
   Ticket,
   UserCheck,
 } from "lucide-react";
-import { MOCK_EVENTS, EventItem } from "@/lib/mockData";
 import { PurchaseTicketModal } from "@/components/events/PurchaseTicketModal";
+import { getEvent } from "@/lib/api/endpoints";
+import { toEventView, type EventView } from "@/lib/views";
+import { useApiData } from "@/lib/useApiData";
+import { CONTRACT_ADDRESS } from "@/lib/chain";
+import { formatDate, formatDateTime, formatEth, formatTime, shortAddress } from "@/lib/format";
+import { ErrorState, LoadingState, Poster } from "@/components/ui/PageState";
 
 interface PageProps {
   params: Promise<{ id: string }> | { id: string };
@@ -37,22 +42,55 @@ export default function EventDetailPage({ params }: PageProps) {
   const resolvedParams = React.use(params as Promise<{ id: string }>);
   const eventId = resolvedParams?.id;
 
-  // Fallback to first event if ID not found
-  const event: EventItem =
-    MOCK_EVENTS.find((e) => e.id === eventId) || MOCK_EVENTS[0];
+  const { data, error, loading, reload } = useApiData(
+    (signal) => getEvent(eventId, signal),
+    [eventId]
+  );
 
+  if (loading && !data) {
+    return (
+      <div className="min-h-screen pt-10 px-4 max-w-7xl mx-auto">
+        <LoadingState label="Loading event…" />
+      </div>
+    );
+  }
+  if (error || !data) {
+    return (
+      <div className="min-h-screen pt-10 px-4 max-w-7xl mx-auto space-y-4">
+        <ErrorState message={error ?? "Event not found"} onRetry={reload} />
+        <Link href="/" className="block text-center text-xs text-emerald-400 hover:underline">
+          Back to events
+        </Link>
+      </div>
+    );
+  }
+
+  return <EventDetail event={toEventView(data)} onPurchased={reload} />;
+}
+
+function googleCalendarUrl(event: EventView): string {
+  const start = new Date(event.eventDate);
+  const end = new Date(start.getTime() + 3 * 60 * 60 * 1000);
+  const fmt = (d: Date) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+  const params = new URLSearchParams({
+    action: "TEMPLATE",
+    text: event.title,
+    dates: `${fmt(start)}/${fmt(end)}`,
+    details: event.description,
+    location: event.venue,
+  });
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
+function EventDetail({ event, onPurchased }: { event: EventView; onPurchased: () => void }) {
   const [isPurchaseModalOpen, setIsPurchaseModalOpen] = useState(false);
   const [copiedWallet, setCopiedWallet] = useState(false);
   const [copiedIpfs, setCopiedIpfs] = useState(false);
   const [copiedContract, setCopiedContract] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
-  const [expandedSchedule, setExpandedSchedule] = useState<number | null>(0);
 
-  const sold = event.totalCapacity - event.remainingQuota;
-  const soldPercent = Math.min(
-    100,
-    Math.round((sold / event.totalCapacity) * 100)
-  );
+  const { soldPercent } = event;
+  const canBuy = event.phase === "ON_SALE";
 
   const copyToClipboard = (
     text: string,
@@ -63,29 +101,8 @@ export default function EventDetailPage({ params }: PageProps) {
     setTimeout(() => setFn(false), 2000);
   };
 
-  const scheduleItems = [
-    {
-      time: "18:30 - 19:30",
-      title: "Gate Opening & On-Chain Verification",
-      description:
-        "Scan dynamic QR tickets via scanner app. Fast-track entry for VIP NFT holders with instant off-chain verification.",
-    },
-    {
-      time: "19:30 - 21:00",
-      title: "Opening Acts & Interactive Visuals",
-      description:
-        "Opening performances featuring immersive AR soundscapes and ambient light choreography.",
-    },
-    {
-      time: "21:00 - 23:00",
-      title: "Main Stage Headline Performance",
-      description:
-        "Headline show featuring live audio-visual synthesis and exclusive dynamic NFT collectible drops for attendees.",
-    },
-  ];
-
-  const contractAddress = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F";
-  const ipfsUri = `ipfs://${event.posterCid}`;
+  const contractAddress = CONTRACT_ADDRESS || "Not configured";
+  const ipfsUri = event.metadataCid ? `ipfs://${event.metadataCid.replace(/^ipfs:\/\//, "")}` : "Pending upload";
 
   return (
     <div className="min-h-screen pb-20 pt-6 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto space-y-8">
@@ -108,7 +125,7 @@ export default function EventDetailPage({ params }: PageProps) {
       <div className="relative rounded-3xl overflow-hidden bg-[#0B0F17] border border-gray-800/80 shadow-2xl">
         {/* Cover Poster Banner Container */}
         <div className="relative w-full h-72 sm:h-96 md:h-[420px] overflow-hidden">
-          <img
+          <Poster
             src={event.posterUrl}
             alt={event.title}
             className="w-full h-full object-cover object-center transform scale-105 filter brightness-90"
@@ -119,22 +136,27 @@ export default function EventDetailPage({ params }: PageProps) {
           {/* Top Floating Badges */}
           <div className="absolute top-4 left-4 right-4 flex items-center justify-between pointer-events-none">
             <span className="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 backdrop-blur-md">
-              {event.category}
+              On-chain event #{event.onChainEventId ?? "pending"}
             </span>
             <div className="flex items-center gap-2">
-              {event.status === "SOLD_OUT" && (
+              {event.phase === "SOLD_OUT" && (
                 <span className="px-3 py-1 rounded-full text-xs font-bold bg-rose-500/20 text-rose-400 border border-rose-500/40 backdrop-blur-md">
                   SOLD OUT
                 </span>
               )}
-              {event.status === "ONGOING" && (
-                <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 backdrop-blur-md animate-pulse">
-                  LIVE NOW
+              {event.phase === "ON_SALE" && (
+                <span className="px-3 py-1 rounded-full text-xs font-bold bg-cyan-500/20 text-cyan-400 border border-cyan-500/40 backdrop-blur-md">
+                  ON SALE
                 </span>
               )}
-              {event.status === "UPCOMING" && (
-                <span className="px-3 py-1 rounded-full text-xs font-bold bg-cyan-500/20 text-cyan-400 border border-cyan-500/40 backdrop-blur-md">
-                  UPCOMING
+              {event.phase === "SALES_CLOSED" && (
+                <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40 backdrop-blur-md">
+                  SALES CLOSED
+                </span>
+              )}
+              {(event.phase === "ENDED" || event.phase === "NOT_LIVE") && (
+                <span className="px-3 py-1 rounded-full text-xs font-bold bg-gray-500/20 text-gray-300 border border-gray-500/40 backdrop-blur-md">
+                  {event.phase === "ENDED" ? "ENDED" : "NOT LIVE"}
                 </span>
               )}
             </div>
@@ -147,50 +169,35 @@ export default function EventDetailPage({ params }: PageProps) {
                 {event.title}
               </h1>
 
-              {/* Organizer Info */}
-              <div className="flex flex-wrap items-center gap-3 pt-2">
-                <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-black/60 backdrop-blur-md border border-white/10">
-                  <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-emerald-400 to-cyan-400 flex items-center justify-center text-[10px] font-bold text-black">
-                    {event.organizerName.substring(0, 2).toUpperCase()}
-                  </div>
-                  <span className="text-xs font-semibold text-gray-200">
-                    {event.organizerName}
-                  </span>
-                  <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
-                </div>
-
-                {/* Wallet Badge */}
-                <button
-                  onClick={() =>
-                    copyToClipboard(event.organizerWallet, setCopiedWallet)
-                  }
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/60 backdrop-blur-md border border-white/10 hover:border-emerald-500/40 text-xs font-mono text-gray-300 hover:text-white transition-colors"
-                >
-                  <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>
-                    {event.organizerWallet.substring(0, 6)}...
-                    {event.organizerWallet.substring(
-                      event.organizerWallet.length - 4
+              {/* Organizer payout wallet */}
+              {event.payeeWallet && (
+                <div className="flex flex-wrap items-center gap-3 pt-2">
+                  <button
+                    onClick={() => copyToClipboard(event.payeeWallet!, setCopiedWallet)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/60 backdrop-blur-md border border-white/10 hover:border-emerald-500/40 text-xs font-mono text-gray-300 hover:text-white transition-colors"
+                    title="Organizer wallet (receives ticket payments)"
+                  >
+                    <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Organizer {shortAddress(event.payeeWallet)}</span>
+                    {copiedWallet ? (
+                      <Check className="w-3 h-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3 h-3 text-gray-400" />
                     )}
-                  </span>
-                  {copiedWallet ? (
-                    <Check className="w-3 h-3 text-emerald-400" />
-                  ) : (
-                    <Copy className="w-3 h-3 text-gray-400" />
-                  )}
-                </button>
-              </div>
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Quick Meta Info Row */}
             <div className="flex flex-wrap items-center gap-4 sm:gap-6 text-xs text-gray-300 pt-2 border-t border-white/10">
               <div className="flex items-center gap-2">
                 <Calendar className="w-4 h-4 text-emerald-400" />
-                <span className="font-medium">{event.date}</span>
+                <span className="font-medium">{formatDate(event.eventDate)}</span>
               </div>
               <div className="flex items-center gap-2">
                 <Clock className="w-4 h-4 text-cyan-400" />
-                <span className="font-medium">{event.time}</span>
+                <span className="font-medium">{formatTime(event.eventDate)}</span>
               </div>
               <div className="flex items-center gap-2">
                 <MapPin className="w-4 h-4 text-purple-400" />
@@ -221,63 +228,6 @@ export default function EventDetailPage({ params }: PageProps) {
             </p>
           </section>
 
-          {/* Agenda / Schedule Accordion */}
-          <section className="p-6 sm:p-8 rounded-3xl bg-[#0B0F17] border border-gray-800/80 space-y-6">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-cyan-400 font-bold text-sm tracking-wider uppercase">
-                <Clock className="w-4 h-4" />
-                <h2>Event Agenda & Schedule</h2>
-              </div>
-              <span className="text-xs text-gray-400 font-mono">3 Timeline Items</span>
-            </div>
-
-            <div className="space-y-3">
-              {scheduleItems.map((item, index) => {
-                const isExpanded = expandedSchedule === index;
-                return (
-                  <div
-                    key={index}
-                    className="rounded-2xl bg-gray-900/60 border border-gray-800/80 overflow-hidden transition-all"
-                  >
-                    <button
-                      onClick={() =>
-                        setExpandedSchedule(isExpanded ? null : index)
-                      }
-                      className="w-full p-4 flex items-center justify-between text-left hover:bg-gray-800/40 transition-colors"
-                    >
-                      <div className="flex items-center gap-3">
-                        <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-400 font-mono text-xs font-bold border border-emerald-500/20">
-                          {item.time}
-                        </span>
-                        <span className="text-sm font-bold text-white">
-                          {item.title}
-                        </span>
-                      </div>
-                      <ChevronDown
-                        className={`w-4 h-4 text-gray-400 transition-transform duration-200 ${
-                          isExpanded ? "rotate-180" : ""
-                        }`}
-                      />
-                    </button>
-                    <AnimatePresence>
-                      {isExpanded && (
-                        <motion.div
-                          initial={{ height: 0, opacity: 0 }}
-                          animate={{ height: "auto", opacity: 1 }}
-                          exit={{ height: 0, opacity: 0 }}
-                          transition={{ duration: 0.2 }}
-                          className="px-4 pb-4 pt-1 border-t border-gray-800/60 text-xs text-gray-300 leading-relaxed"
-                        >
-                          {item.description}
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-
           {/* Venue & Location Map Box */}
           <section className="p-6 sm:p-8 rounded-3xl bg-[#0B0F17] border border-gray-800/80 space-y-6">
             <div className="flex items-center justify-between">
@@ -305,7 +255,7 @@ export default function EventDetailPage({ params }: PageProps) {
                 <div className="px-3 py-1.5 rounded-xl bg-black/80 backdrop-blur-md border border-white/10 text-center shadow-lg">
                   <p className="text-xs font-bold text-white">{event.venue}</p>
                   <p className="text-[10px] text-emerald-400 font-mono">
-                    Verified Physical Location
+                    Event Location
                   </p>
                 </div>
               </div>
@@ -324,7 +274,7 @@ export default function EventDetailPage({ params }: PageProps) {
               <div className="p-4 rounded-2xl bg-gray-900/60 border border-gray-800 flex flex-col justify-between space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-gray-400">
-                    IPFS Metadata CID
+                    IPFS Metadata
                   </span>
                   <span className="px-2 py-0.5 rounded text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                     Decentralized Storage
@@ -406,10 +356,10 @@ export default function EventDetailPage({ params }: PageProps) {
                   Max Resale Price Cap
                 </span>
                 <span className="text-base font-bold text-emerald-400 font-mono">
-                  +50% of face value
+                  {formatEth(event.maxResalePriceEth)} ETH
                 </span>
                 <span className="text-[10px] text-gray-400 block">
-                  Max: {event.maxResalePriceEth} ETH
+                  Enforced by the smart contract
                 </span>
               </div>
 
@@ -430,10 +380,10 @@ export default function EventDetailPage({ params }: PageProps) {
                   Sale Deadline
                 </span>
                 <span className="text-base font-bold text-purple-400">
-                  2h Before Event
+                  {formatDateTime(event.saleDeadline)}
                 </span>
                 <span className="text-[10px] text-gray-400 block">
-                  Locks dynamic verification QR
+                  Primary sales and resales close
                 </span>
               </div>
             </div>
@@ -451,10 +401,7 @@ export default function EventDetailPage({ params }: PageProps) {
                 </span>
                 <div className="flex items-baseline gap-2 mt-1">
                   <span className="text-3xl font-black text-emerald-400">
-                    {event.ticketPriceEth} ETH
-                  </span>
-                  <span className="text-sm text-gray-400 font-mono">
-                    ≈ ${event.ticketPriceUsd.toFixed(2)} USD
+                    {event.ticketPriceEth > 0 ? `${formatEth(event.ticketPriceEth)} ETH` : "Free"}
                   </span>
                 </div>
               </div>
@@ -480,9 +427,9 @@ export default function EventDetailPage({ params }: PageProps) {
                   />
                 </div>
                 <div className="flex justify-between text-[11px] text-gray-400 pt-0.5">
-                  <span>{soldPercent}% sold out</span>
+                  <span>{soldPercent}% sold</span>
                   <span className="text-emerald-400 font-medium">
-                    Gasless Minting
+                    Max 4 per wallet
                   </span>
                 </div>
               </div>
@@ -490,16 +437,22 @@ export default function EventDetailPage({ params }: PageProps) {
               {/* Buy Ticket CTA Button */}
               <button
                 onClick={() => setIsPurchaseModalOpen(true)}
-                disabled={event.status === "SOLD_OUT"}
+                disabled={!canBuy}
                 className={`w-full py-4 px-6 rounded-2xl font-black text-sm tracking-wide transition-all duration-200 flex items-center justify-center gap-2 shadow-xl ${
-                  event.status === "SOLD_OUT"
+                  !canBuy
                     ? "bg-gray-800 text-gray-500 cursor-not-allowed border border-gray-700"
                     : "bg-gradient-to-r from-emerald-400 via-cyan-400 to-emerald-400 hover:brightness-110 text-black shadow-emerald-500/25 active:scale-[0.98]"
                 }`}
               >
                 <Ticket className="w-5 h-5 fill-black" />
                 <span>
-                  {event.status === "SOLD_OUT" ? "Sold Out" : "Buy Ticket"}
+                  {canBuy
+                    ? "Buy Ticket"
+                    : event.phase === "SOLD_OUT"
+                    ? "Sold Out"
+                    : event.phase === "SALES_CLOSED"
+                    ? "Sales Closed"
+                    : "Not Available"}
                 </span>
               </button>
 
@@ -524,26 +477,26 @@ export default function EventDetailPage({ params }: PageProps) {
                   )}
                 </button>
 
-                <button
-                  onClick={() =>
-                    alert(`Added "${event.title}" to calendar!`)
-                  }
+                <a
+                  href={googleCalendarUrl(event)}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="py-2.5 px-3 rounded-xl bg-gray-900 hover:bg-gray-800 border border-gray-800 text-xs font-semibold text-gray-300 hover:text-white flex items-center justify-center gap-2 transition-colors"
                 >
                   <CalendarPlus className="w-3.5 h-3.5 text-emerald-400" />
                   <span>Add Calendar</span>
-                </button>
+                </a>
               </div>
 
               {/* Additional perks checklist */}
               <div className="space-y-2 pt-3 border-t border-gray-800 text-[11px] text-gray-400">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Instant NFT minting directly to your wallet</span>
+                  <span>Pay the organizer, then the ticket is minted to your wallet</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Zero gas fees (Biconomy relayer sponsored)</span>
+                  <span>Minting gas is paid by the platform relayer</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
@@ -560,6 +513,7 @@ export default function EventDetailPage({ params }: PageProps) {
         isOpen={isPurchaseModalOpen}
         onClose={() => setIsPurchaseModalOpen(false)}
         event={event}
+        onPurchased={onPurchased}
       />
     </div>
   );

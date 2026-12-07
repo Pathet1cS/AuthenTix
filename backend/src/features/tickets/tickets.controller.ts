@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import {
   purchaseTicketService,
+  getPurchaseEligibilityService,
   getMyTicketsService,
   createResaleListingService,
   cancelResaleListingService,
@@ -52,6 +53,32 @@ export async function purchaseTicketController(
     );
 
     sendSuccess(res, result, 201);
+  } catch (error) {
+    next(error);
+  }
+}
+
+const eligibilityParamsSchema = z.object({
+  eventId: z.string().regex(/^[0-9a-fA-F]{24}$/, 'Invalid event ID format'),
+});
+
+export async function getPurchaseEligibilityController(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const parsed = eligibilityParamsSchema.safeParse(req.params);
+    if (!parsed.success) {
+      throw createError(parsed.error.errors[0]?.message || 'Invalid event ID', 400);
+    }
+
+    if (!req.user || !req.user.walletAddress) {
+      throw createError('Authenticated buyer wallet required', 401);
+    }
+
+    const result = await getPurchaseEligibilityService(req.user.walletAddress, parsed.data.eventId);
+    sendSuccess(res, result, 200);
   } catch (error) {
     next(error);
   }
