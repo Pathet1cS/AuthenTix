@@ -17,6 +17,18 @@ services:
     networks:
       - authentix-network
 
+  # Local Hardhat chain (id 31337). Restarting it wipes the chain; use `node scripts/local.mjs up`
+  # to redeploy the contract and reset Mongo so both stay in sync.
+  chain:
+    build:
+      context: ./contracts
+    container_name: authentix-chain
+    restart: unless-stopped
+    ports:
+      - "8545:8545"
+    networks:
+      - authentix-network
+
   backend:
     build:
       context: ./backend
