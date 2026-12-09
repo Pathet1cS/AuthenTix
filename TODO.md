@@ -217,14 +217,16 @@ AuthenTix/
 
 ## 🛠️ 4. DevOps, Infrastructure & Testing (`devops/`)
 
-- [ ] **TASK-DO-01: Containerization with Docker**
-  - Write `Dockerfile` for `backend` and `frontend`.
-  - Write `docker-compose.yml` orchestrating MongoDB, Backend API, Event Listener, and Frontend.
+- [~] **TASK-DO-01: Containerization with Docker** *(partly done)*
+  - [x] `backend/Dockerfile` (dev/prod stages) and `docker-compose.yml` with MongoDB, backend, and a local Hardhat `chain` service (`contracts/Dockerfile`, PR 25).
+  - [x] `scripts/local.mjs`: one command to start Mongo + chain, deploy the contract, reset chain-derived Mongo data, and start backend + website (PR 25).
+  - [ ] `Dockerfile` for `frontend`, and a compose service for it.
+  - [ ] Make the compose `backend` service work against the local chain (today the script runs the backend on the host).
 
 - [ ] **TASK-DO-02: CI/CD Pipeline**
   - Create `.github/workflows/ci.yml` for automated linting, smart contract testing, backend API testing, and frontend build verification.
 
-- [ ] **TASK-DO-03: End-to-End System Testing & Verification**
+- [~] **TASK-DO-03: End-to-End System Testing & Verification** *(manual run done 2026-12-08: login, create event, buy, resell, QR check-in all passed in a real browser on the local chain; a scripted E2E is not written)*
   - Write E2E test script testing full flow:
     1. Authenticate user.
     2. Create event as Organizer.
@@ -233,3 +235,20 @@ AuthenTix/
     5. Generate dynamic QR code.
     6. Verify QR code as Organizer (check `isUsed` state updated).
     7. Verify duplicate scanning is rejected.
+
+---
+
+## 🔧 5. Follow-ups (as of 2026-12-09)
+
+State: the app works end to end on a local Hardhat chain (README + `node scripts/local.mjs up`). Open items:
+
+- [ ] **Optimism Sepolia deploy (optional for the thesis demo):** deploy `EventTicketNFT` with a funded key, set `CONTRACT_ADDRESS`, `CONTRACT_DEPLOYMENT_BLOCK`, `RPC_URL`, a funded relayer, and leave `NEXT_PUBLIC_LOCAL_RPC_URL` unset. Do not use `scripts/local.mjs` for this.
+- [ ] **CI (TASK-DO-02)** and a frontend container (TASK-DO-01 remainder).
+- [ ] **Organizer role assignment:** today only a Mongo edit / `scripts/local.mjs organizer <wallet>`. Consider an admin endpoint or UI.
+- [ ] **UI test of buying a resale listing** with a second account (only covered at API level so far), and a browser E2E script.
+- [ ] **`scripts/local.mjs` on macOS/Linux** is untested.
+- [ ] **Poster images:** Pinata public gateway `NotSameOrigin` errors; use a dedicated gateway (`PINATA_GATEWAY` / `NEXT_PUBLIC_IPFS_GATEWAY`) if posters must show on every page.
+- [ ] **Copy:** pages say "Optimism Sepolia" even in local mode.
+- [ ] **Scanner:** `POST /api/tickets/verify` does not check that the scanning organizer owns the ticket's event.
+- [ ] **Audit "should fix" items:** AUDIT-09, 11 to 15, 17 (see `MEMORYBANK.md`).
+- [ ] **Repo hygiene:** `backend/.env.docker` is tracked by git (keep real keys out of it); `npm install` churns the three `package-lock.json` files on some machines.

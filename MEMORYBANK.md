@@ -1,17 +1,19 @@
 # Project Memory Bank (`MEMORYBANK.md`)
 
 > **Application:** Web3 Decentralized E-Ticketing Platform (AuthenTix)  
-> **Current Phase:** Phase 2 — Backend API & Event Listener (`backend/`)  
-> **Last Updated:** 2026-12-01
+> **Current Phase:** Backend, frontend and local run are working end to end; remaining work is DevOps/CI and an optional Optimism Sepolia deploy  
+> **Last Updated:** 2026-12-09
 
 ---
 
 ## 🎯 Current Status / Active Task
 
-- **Audit findings:** all must-fix items (AUDIT-01 to AUDIT-08) are fixed, plus AUDIT-10 and AUDIT-16 (2026-12-05, branch `claude/project-thread-meebue`). The contract changed (AUDIT-02, AUDIT-10): **redeploy `EventTicketNFT` and update `CONTRACT_ADDRESS` / `CONTRACT_DEPLOYMENT_BLOCK`** before the next real use. Open: AUDIT-09, 11 to 15 (15 partly), 17. See **🔍 Audit Findings** below.
-- **Focus:** Phase 2 - Backend API (`backend/`) — **IN PROGRESS**
+- **Current state (2026-12-09):** the whole app works end to end in a real browser on a **local Hardhat chain** (PRs 23, 24, 25 merged). Verified through the website: Thirdweb email login, create event with poster (Pinata + on-chain registration), buy (wallet pays organizer, relayer mints), list and cancel resale, wallet-signed dynamic QR accepted at the scanner (ENTRY GRANTED, ticket marked used on-chain). The API-level flow (incl. a second buyer purchasing a resale listing) also passed. It is **not deployed on Optimism Sepolia yet** (optional for the thesis demo). See "Local run & browser test" below.
+- **Run it locally:** `node scripts/local.mjs up` (README has the full guide). The Hardhat chain is the `chain` service in `docker-compose.yml`; the contract deploys from Hardhat account #0 as the first transaction, so it is always `0x5FbDB2315678afecb367f032d93F642f64180aa3`. Backend and website run on the host, logs in `.local/`.
+- **Audit findings:** all must-fix items (AUDIT-01 to AUDIT-08) are fixed, plus AUDIT-10 and AUDIT-16 (2026-12-05). The contract changed (AUDIT-02, AUDIT-10): the local chain always deploys the current contract; for **Optimism Sepolia, redeploy `EventTicketNFT` and update `CONTRACT_ADDRESS` / `CONTRACT_DEPLOYMENT_BLOCK`**. Open: AUDIT-09, 11 to 15 (15 partly), 17. See **🔍 Audit Findings** below.
+- **Focus:** Phase 2 backend and Phase 3 frontend are functionally complete; Phase 4 (DevOps/CI) is partly done.
 - **Status:** TASK-BE-01 through TASK-BE-15 completed (Server Setup, Database Models, Authentication, IPFS Metadata Upload, Event Management API, Ticket Purchase & Relayer Minting, Ticket Resale API & User Ticket Lifecycle, Dynamic QR Verification Engine, Blockchain Event Listener & Recovery Engine, Rate Limiting & Security Hardening via `app.ts` middleware, Event Location Field, Ticket Ownership History API, Organizer Analytics API, Admin Monitoring API, Primary Purchase Payment). 462 backend tests passing across 41 suites; 15 contract tests; local-chain E2E 6/6.
-- **Next Focus:** TASK-DO-01..03 (Docker for frontend, CI, full E2E). Frontend is wired to the API (branch `claude/project-thread-ka8pm4`, see "Frontend API wiring" below). Open backend items: "should fix" audit items (AUDIT-09, 11 to 15, 17), `POST /api/tickets/verify` does not check the scanning organizer owns the ticket's event, contract redeploy, mint race (see "Known Gaps" below).
+- **Next Focus:** TASK-DO-02 (CI), Docker for the frontend (TASK-DO-01 remainder), optional Optimism Sepolia deploy, and the open items in `TODO.md` section 5 (follow-ups). Open backend items: "should fix" audit items (AUDIT-09, 11 to 15, 17), `POST /api/tickets/verify` does not check the scanning organizer owns the ticket's event, mint race (see "Known Gaps" below).
 
 ---
 
@@ -62,6 +64,20 @@
   - Replay guard: right after verification the purchase's `Transaction` row is inserted as a claim (`txHash: pending_mint_<hash>`, `status: PENDING_MINT`, new unique sparse `paymentTxHash`) before quota/mint; reuse → 409. Any rejection after the claim (sold out, inactive, deadline, mint failure) keeps the row `PENDING_MINT` and logs `[ADMIN_ALERT_PAID_NOT_MINTED]`. If the mint succeeded but a later DB write failed, it logs `[ADMIN_ALERT_PAID_MINTED_UNSETTLED]` (with `mintTxHash`/`tokenId`) instead and best-effort writes the `tokenId` onto the still-`PENDING_MINT` claim row. Success updates the claim row to `SUCCESS` with the mint hash and `tokenId`.
   - Listener-first races: a duplicate `Ticket` after mint counts as success; a duplicate mint `Transaction` deletes the listener's row (no `paymentTxHash`) and retries the claim update, so the payment hash is never left unheld.
   - E2E purchase test now pays the organizer first and checks a replayed hash → 409. Result on the branch before merging master: 393/393 backend tests in 38 suites, `tsc --noEmit` clean, E2E 6/6.
+
+### Local run & browser test (2026-12-08/09)
+- **Local chain in Docker (PR 25):** `chain` service built from `contracts/Dockerfile` (Hardhat node, chain id 31337, port 8545). `scripts/local.mjs` (Node, no deps): `up` (Mongo + chain, deploy on a fresh chain, reset Mongo's non-user collections when the chain is fresh, write env files, `npm install`, start backend then website, logs in `.local/`), `down`, `status`, `fund <wallet> [eth]`, `organizer <wallet>`. Tested on Windows only. Stopping the chain wipes it; the next `up` redeploys and resets Mongo's chain data (users and roles are kept).
+- **Website local-chain switch (PR 24):** `NEXT_PUBLIC_LOCAL_RPC_URL` makes `frontend/src/lib/thirdweb.ts` use a local chain (id 31337) instead of Optimism Sepolia. Unset keeps Sepolia.
+- **README (PR 24, rewritten in PR 25):** prerequisites, Thirdweb and Pinata keys, local setup, the test flow, troubleshooting, and the Sepolia notes.
+- **Browser test results (real Thirdweb email login, real Pinata):** login, create event, buy, list/cancel resale, QR check-in all passed. The camera scanner cannot run in the built-in browser, so the QR payload was pasted into the scanner's manual box. Buying a resale listing as a second account was covered by an API-level run (test wallets), not by the UI.
+- **Gotchas found:**
+  - Thirdweb client ID and secret key must be from the **same project**, otherwise login fails with "Wallet is not a registered Thirdweb account" (backend `getUser` looks the wallet up in the secret key's project). `localhost:3000` must be an allowed domain.
+  - New accounts are buyers; organizer is set in Mongo (`scripts/local.mjs organizer <wallet>`), then the JWT must be refreshed (sign out/in or clear `authentix.jwt`).
+  - The Pinata public gateway returns `ERR_BLOCKED_BY_RESPONSE.NotSameOrigin` for poster images (cosmetic; seen with the generated test poster CIDs).
+  - UI copy still says "Optimism Sepolia" in local mode.
+  - `backend/.env.docker` is tracked by git: never put real keys in it.
+  - Slow disks: the backend (`tsx watch`) can take several minutes to start; `up` waits up to 10 minutes.
+  - Backend tests need a local `.env` (see earlier notes); the compose `backend` service is not set up for the local chain, so the script runs the backend on the host.
 
 ### Known Gaps (found by E2E, NOT yet fixed)
 - **FIXED 2026-12-05 (`$setOnInsert` for price).** Was: **Listener zeroes mint prices:** `ticketMinted.handler.ts` upserts the mint `Transaction` by `txHash` with `price: 0`, overwriting the `event.ticketPrice` written by `purchaseTicketService`. Any revenue/history built from `Transaction.price` is wrong for mints (BE-13 avoids it; BE-12 history will hit it). Fix: don't set `price` in the upsert's update (use `$setOnInsert`).
@@ -190,7 +206,7 @@ Whole-repo audit at commit `da46902`. Found by reading the code; nothing below i
 ## ⏳ What Needs to be Done Next
 
 ### **Phase 2: Backend API & Event Listener (`backend/`) — IN PROGRESS**
-- [ ] Fix audit findings AUDIT-01 to AUDIT-07 (AUDIT-08 done, AUDIT-01 payment part done; see **🔍 Audit Findings** above).
+- [x] Fix must-fix audit findings AUDIT-01 to AUDIT-08, plus AUDIT-10 and AUDIT-16. Still open: AUDIT-09, 11 to 15, 17 (see **🔍 Audit Findings** above).
 - [x] Initialize Express + TypeScript project & MongoDB Mongoose connection.
 - [x] Implement database models (`User`, `Event`, `Ticket`, `Transaction`, `SyncState`).
 - [x] Implement Thirdweb Embedded Wallet authentication & JWT middleware.
@@ -210,18 +226,18 @@ Whole-repo audit at commit `da46902`. Found by reading the code; nothing below i
 
 ---
 
-### **Phase 3: Frontend Application (`frontend/`) — IN PROGRESS (UI Suite Ready)**
+### **Phase 3: Frontend Application (`frontend/`) — DONE (wired to the API, verified in a browser)**
 - [x] Initialize Next.js app with TailwindCSS, Lucide icons & Framer Motion design system.
 - [x] Implement Shell Layout & Navigation (Navbar with Role Switcher & Wallet Preview, Footer).
 - [x] Implement Buyer UI (Homepage catalog, Event detail, Purchase modal, My Tickets gallery).
 - [x] Implement Dynamic QR Code Generator (30s ticker, countdown bar, rotating nonce).
 - [x] Implement Organizer UI (4-step Event creation wizard & Mobile QR scanner interface).
 - [x] Implement Admin Monitoring Dashboard & System Audit Log.
-- [ ] Integrate Thirdweb Web3 SDK & REST API hooks with Backend endpoints (`/api/*`).
+- [x] Integrate Thirdweb Web3 SDK & REST API hooks with Backend endpoints (`/api/*`) (FE-02 login, PR 23 API wiring).
 
 ---
 
-### **Phase 4: DevOps, Infrastructure & Testing (`devops/`) — FINAL**
-- [ ] Docker containerization (`docker-compose.yml`).
+### **Phase 4: DevOps, Infrastructure & Testing (`devops/`) — PARTLY DONE**
+- [~] Docker containerization: MongoDB, local Hardhat chain and backend (dev) services exist in `docker-compose.yml`; frontend has no container yet.
 - [ ] GitHub Actions CI/CD setup.
-- [ ] End-to-end integration test execution.
+- [x] End-to-end run: backend local-chain E2E suite plus a manual real-browser run on 2026-12-08 (see "Local run & browser test"). A scripted browser E2E is not written.
