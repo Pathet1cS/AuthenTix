@@ -5,6 +5,7 @@
 //   node scripts/local.mjs status          show what is running
 //   node scripts/local.mjs fund 0xADDR [eth]   send test ETH (default 100) from Hardhat account #0
 //   node scripts/local.mjs organizer 0xADDR    make that wallet an organizer (it must have signed in once)
+//   node scripts/local.mjs admin 0xADDR        make that wallet an admin (it must have signed in once)
 // Needs Node 18+ and Docker running. No dependencies.
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, openSync, copyFileSync } from 'node:fs';
@@ -193,14 +194,16 @@ async function fund(addr, eth = '100') {
   const hash = await rpc('eth_sendTransaction', [{ from: ACCOUNT0, to: addr, value: '0x' + wei.toString(16) }]);
   log(`Sent ${eth} ETH to ${addr} (tx ${hash})`);
 }
-async function organizer(addr) {
-  if (!ADDR.test(addr ?? '')) throw new Error('Usage: node scripts/local.mjs organizer 0xYourWallet');
-  const out = mongosh(`JSON.stringify(db.users.updateOne({walletAddress:'${addr.toLowerCase()}'},{$set:{role:'organizer'}}))`);
+async function setRole(role, addr) {
+  if (!ADDR.test(addr ?? '')) throw new Error(`Usage: node scripts/local.mjs ${role} 0xYourWallet`);
+  const out = mongosh(`JSON.stringify(db.users.updateOne({walletAddress:'${addr.toLowerCase()}'},{$set:{role:'${role}'}}))`);
   if (/"matchedCount":0/.test(out)) throw new Error('No user with that wallet yet. Sign in on the website once first, then retry.');
-  log('Done. Sign out and in again on the website (or clear localStorage "authentix.jwt") so the new role applies.');
+  log(`Done (${role}). Sign out and in again on the website (or clear localStorage "authentix.jwt") so the new role applies.`);
 }
+const organizer = (addr) => setRole('organizer', addr);
+const admin = (addr) => setRole('admin', addr);
 
 const [cmd = 'up', ...args] = process.argv.slice(2);
-const commands = { up, down, status, fund, organizer };
-if (!commands[cmd]) { log('Commands: up | down | status | fund <addr> [eth] | organizer <addr>'); process.exit(1); }
+const commands = { up, down, status, fund, organizer, admin };
+if (!commands[cmd]) { log('Commands: up | down | status | fund <addr> [eth] | organizer <addr> | admin <addr>'); process.exit(1); }
 commands[cmd](...args).catch((e) => { console.error(`\nError: ${e.message}`); process.exit(1); });
