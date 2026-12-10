@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useActiveAccount } from "thirdweb/react";
-import { ArrowUpDown, Calendar, CheckCircle2, Loader2, MapPin, Repeat, ShieldCheck, Tag } from "lucide-react";
+import { ArrowUpDown, Calendar, CheckCircle2, Loader2, MapPin, ShieldCheck, Tag } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { WalletButton } from "@/components/auth/WalletButton";
 import { EmptyState, ErrorState, LoadingState, Poster } from "@/components/ui/PageState";
@@ -48,54 +48,59 @@ export default function ResaleMarketplacePage() {
   const myWallet = session?.walletAddress.toLowerCase();
 
   return (
-    <div className="min-h-screen bg-[#07090E] py-10 px-4 sm:px-6 lg:px-8 text-white">
+    <div className="min-h-screen py-10 px-4 sm:px-6 lg:px-8 text-[#f7f6fa]">
       <div className="max-w-7xl mx-auto space-y-8">
-        <div className="relative rounded-3xl bg-gradient-to-r from-amber-950/30 via-gray-900/80 to-cyan-950/40 border border-amber-500/20 p-6 sm:p-8 overflow-hidden">
-          <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-            <div>
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/30 mb-3">
-                <Repeat className="w-3.5 h-3.5" />
-                <span>Price-Capped Secondary Market</span>
-              </div>
-              <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight">Resale Marketplace</h1>
-              <p className="text-sm text-gray-400 mt-2 max-w-xl">
-                Buy tickets other fans can no longer use. Every price is capped by the organizer and enforced by the
-                smart contract, and payment goes straight to the seller.
-              </p>
-            </div>
-            <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-gray-900/90 border border-gray-800 text-xs">
-              <ArrowUpDown className="w-3.5 h-3.5 text-amber-400" />
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as SortBy)}
-                className="bg-transparent text-white font-medium focus:outline-none cursor-pointer"
-              >
-                <option value="newest" className="bg-[#0B0F17]">Newest listings</option>
-                <option value="price_asc" className="bg-[#0B0F17]">Price (Low to High)</option>
-                <option value="price_desc" className="bg-[#0B0F17]">Price (High to Low)</option>
-              </select>
-            </div>
+        {/* Header Board */}
+        <div className="board-panel-strong p-6 sm:p-8 flex flex-col md:flex-row md:items-end justify-between gap-6">
+          <div>
+            <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#fbbf24] block mb-2">
+              Price-Capped Secondary Market
+            </span>
+            <h1 className="font-display text-3xl sm:text-4xl font-extrabold uppercase tracking-tight text-[#f7f6fa]">
+              Resale Board
+            </h1>
+            <p className="text-sm text-[#d4d2e3] mt-2 max-w-xl">
+              Buy tickets other attendees can no longer use. Every price is capped by the organizer and enforced by the smart contract, with payment sent directly to the seller.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 h-11 px-3 rounded-[2px] bg-[#07060c] border border-white/20 font-mono text-xs">
+            <ArrowUpDown className="w-3.5 h-3.5 text-[#d8f658] shrink-0" aria-hidden="true" />
+            <label htmlFor="resale-sort" className="sr-only">
+              Sort resale listings
+            </label>
+            <select
+              id="resale-sort"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as SortBy)}
+              className="bg-transparent text-[#f7f6fa] font-medium focus:outline-none"
+            >
+              <option value="newest" className="bg-[#100e1b]">Newest listings</option>
+              <option value="price_asc" className="bg-[#100e1b]">Price (Low to High)</option>
+              <option value="price_desc" className="bg-[#100e1b]">Price (High to Low)</option>
+            </select>
           </div>
         </div>
 
         {!session && (
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 rounded-2xl bg-[#0B0F17] border border-gray-800">
-            <p className="text-xs text-gray-400">Sign in to buy a resale ticket.</p>
+          <div className="board-panel p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
+            <p className="font-mono text-xs text-[#d4d2e3]">Sign in with your wallet to purchase a resale pass.</p>
             <WalletButton />
           </div>
         )}
 
         {message && (
           <div
-            className={`p-4 rounded-2xl text-sm border ${
+            role="status"
+            className={`p-4 rounded-[2px] text-sm border font-mono ${
               message.tone === "ok"
-                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-200"
-                : "bg-rose-500/10 border-rose-500/30 text-rose-200"
+                ? "bg-[#4ade80]/10 border-[#4ade80]/50 text-[#4ade80]"
+                : "bg-[#f87171]/10 border-[#f87171]/50 text-[#f87171]"
             }`}
           >
             {message.text}
             {message.tone === "ok" && (
-              <Link href="/my-tickets" className="ml-2 underline">
+              <Link href="/my-tickets" className="ml-2 underline text-[#f7f6fa]">
                 View my tickets
               </Link>
             )}
@@ -103,81 +108,95 @@ export default function ResaleMarketplacePage() {
         )}
 
         {loading && !data ? (
-          <LoadingState label="Loading listings…" />
+          <LoadingState label="Loading resale listings..." />
         ) : error ? (
           <ErrorState message={error} onRetry={reload} />
         ) : listings.length === 0 ? (
-          <EmptyState title="No tickets listed" message="Nobody is reselling a ticket right now. Check back later." />
+          <EmptyState
+            title="No resale tickets listed"
+            message="No passes are currently listed on the secondary market. Check back later or browse primary events."
+          >
+            <Link
+              href="/"
+              className="min-h-[44px] px-4 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#d8f658] hover:bg-[#c5e83a] text-[#07060c] inline-flex items-center justify-center transition-colors"
+            >
+              Browse Events
+            </Link>
+          </EmptyState>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {listings.map((listing) => {
               const isMine = myWallet === listing.ownerWallet.toLowerCase();
               const closed = listing.saleDeadline ? new Date(listing.saleDeadline).getTime() < now : false;
               return (
-                <div
+                <article
                   key={listing.tokenId}
-                  className="flex flex-col rounded-3xl bg-[#0B0F17] border border-gray-800/80 hover:border-amber-500/40 transition-colors overflow-hidden"
+                  className="flex flex-col rounded-[2px] bg-[#100e1b] border border-white/14 hover:border-white/30 transition-colors overflow-hidden"
                 >
-                  <div className="relative h-44 bg-gray-900">
+                  <div className="relative aspect-[16/10] bg-[#0b0915] border-b border-white/14">
                     <Poster src={listing.posterUrl} alt={listing.eventTitle} className="w-full h-full object-cover" />
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#0B0F17] to-transparent" />
-                    <span className="absolute top-3 left-3 px-3 py-1 rounded-xl bg-black/80 border border-amber-500/30 text-amber-400 text-xs font-mono font-bold">
-                      NFT #{listing.tokenId}
+                    <span className="absolute top-3 left-3 px-2 py-1 rounded-[2px] bg-[#07060c]/90 border border-[#fbbf24]/50 text-[#fbbf24] font-mono text-[11px] font-semibold">
+                      TOKEN #{listing.tokenId}
                     </span>
                   </div>
                   <div className="flex flex-col flex-1 p-5 space-y-4">
-                    <Link href={`/events/${listing.eventId}`} className="text-base font-bold hover:text-amber-400 line-clamp-2">
+                    <Link href={`/events/${listing.eventId}`} className="font-display text-lg font-extrabold text-[#f7f6fa] hover:text-[#d8f658] line-clamp-2 transition-colors">
                       {listing.eventTitle}
                     </Link>
-                    <div className="space-y-1.5 text-xs text-gray-400">
+                    <div className="space-y-1.5 font-mono text-xs text-[#d4d2e3]">
                       <div className="flex items-center gap-2">
-                        <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+                        <Calendar className="w-3.5 h-3.5 text-[#43cae8] shrink-0" aria-hidden="true" />
                         <span>{formatDateTime(listing.eventDate)}</span>
                       </div>
                       <div className="flex items-center gap-2 truncate">
-                        <MapPin className="w-3.5 h-3.5 text-cyan-400" />
+                        <MapPin className="w-3.5 h-3.5 text-[#9d9bb5] shrink-0" aria-hidden="true" />
                         <span className="truncate">{listing.venue}</span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
+                        <ShieldCheck className="w-3.5 h-3.5 text-[#fbbf24] shrink-0" aria-hidden="true" />
                         <span>Seller {shortAddress(listing.ownerWallet)}</span>
                       </div>
                     </div>
-                    <div className="pt-3 border-t border-gray-800/60 flex items-center justify-between mt-auto">
+                    <div className="pt-3.5 border-t border-white/14 flex items-center justify-between gap-3 mt-auto">
                       <div>
-                        <span className="text-xs text-gray-400 block">Price</span>
-                        <span className="text-base font-bold text-amber-400 flex items-center gap-1">
-                          <Tag className="w-3.5 h-3.5" />
+                        <span className="font-mono text-[10px] uppercase tracking-[0.06em] text-[#9d9bb5] block">
+                          Resale Price
+                        </span>
+                        <span className="font-mono text-base font-semibold text-[#d8f658] tabular-nums inline-flex items-center gap-1">
+                          <Tag className="w-3.5 h-3.5" aria-hidden="true" />
                           {formatEth(listing.resalePriceEth)} ETH
                         </span>
                         {listing.maxResalePriceEth !== null && (
-                          <span className="text-[10px] text-gray-500">Cap {formatEth(listing.maxResalePriceEth)} ETH</span>
+                          <span className="font-mono text-[10px] text-[#fbbf24] block">
+                            CAP {formatEth(listing.maxResalePriceEth)} ETH
+                          </span>
                         )}
                       </div>
                       {isMine ? (
                         <Link
                           href={`/my-tickets/${encodeURIComponent(listing.tokenId)}`}
-                          className="px-4 py-2 rounded-xl text-xs font-semibold bg-gray-900 text-gray-300 border border-gray-700"
+                          className="min-h-[40px] px-3.5 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#07060c] text-[#d4d2e3] border border-white/25 inline-flex items-center justify-center"
                         >
-                          Your listing
+                          Your Listing
                         </Link>
                       ) : (
                         <button
+                          type="button"
                           onClick={() => handleBuy(listing)}
                           disabled={!session || !account || buying !== null || closed}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-black disabled:opacity-40 disabled:cursor-not-allowed"
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#d8f658] hover:bg-[#c5e83a] text-[#07060c] disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                         >
                           {buying === listing.tokenId ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
                           ) : (
-                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                           )}
-                          {closed ? "Sales closed" : buying === listing.tokenId ? "Buying…" : "Buy Ticket"}
+                          {closed ? "Closed" : buying === listing.tokenId ? "Buying..." : "Buy Pass"}
                         </button>
                       )}
                     </div>
                   </div>
-                </div>
+                </article>
               );
             })}
           </div>

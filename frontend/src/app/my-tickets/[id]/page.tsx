@@ -1,12 +1,10 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { motion } from "framer-motion";
 import {
   ChevronLeft,
   QrCode,
-  Sparkles,
   ShieldCheck,
   Tag,
   Copy,
@@ -17,11 +15,11 @@ import {
   Layers,
   ArrowRightLeft,
   Clock,
-  CheckCircle2,
   DollarSign,
   AlertCircle,
   Loader2,
   XCircle,
+  Ticket,
 } from "lucide-react";
 import { useActiveAccount } from "thirdweb/react";
 import { DynamicQRModal } from "@/components/tickets/DynamicQRModal";
@@ -72,14 +70,18 @@ export default function TicketDetailPage({ params }: PageProps) {
   );
 
   const wrap = (node: React.ReactNode) => (
-    <div className="min-h-screen bg-[#07090E] py-10 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto">{node}</div>
+    <div className="min-h-screen py-10 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto">{node}</div>
   );
   if (!session) {
     return wrap(
-      status === "signing-in" ? <LoadingState label="Signing in…" /> : <SignInRequired message="Sign in to view this ticket." />
+      status === "signing-in" ? (
+        <LoadingState label="Signing in..." />
+      ) : (
+        <SignInRequired message="Sign in to view this ticket." />
+      )
     );
   }
-  if (loading && !data) return wrap(<LoadingState label="Loading ticket…" />);
+  if (loading && !data) return wrap(<LoadingState label="Loading ticket..." />);
   if (error || !data) return wrap(<ErrorState message={error ?? "Ticket not found"} onRetry={reload} />);
 
   return <TicketDetail ticket={data.ticket} history={data.history} token={session.token} onChanged={reload} />;
@@ -87,37 +89,36 @@ export default function TicketDetailPage({ params }: PageProps) {
 
 const HISTORY_META: Record<
   ApiHistoryItem["type"],
-  { title: string; icon: typeof Sparkles; color: string; dot: string }
+  { title: string; icon: typeof Ticket; color: string; dot: string }
 > = {
   mint: {
     title: "Token Minted",
-    icon: Sparkles,
-    color: "bg-emerald-500/20 text-emerald-400 border-emerald-500/30",
-    dot: "bg-emerald-400",
+    icon: Ticket,
+    color: "bg-[#d8f658]/15 text-[#d8f658] border-[#d8f658]/40",
+    dot: "bg-[#d8f658]",
   },
   resell: {
     title: "Resale",
     icon: DollarSign,
-    color: "bg-cyan-500/20 text-cyan-400 border-cyan-500/30",
-    dot: "bg-cyan-400",
+    color: "bg-[#fbbf24]/15 text-[#fbbf24] border-[#fbbf24]/40",
+    dot: "bg-[#fbbf24]",
   },
   redeem: {
     title: "Gate Check-In",
     icon: ShieldCheck,
-    color: "bg-purple-500/20 text-purple-400 border-purple-500/30",
-    dot: "bg-purple-400",
+    color: "bg-[#4ade80]/15 text-[#4ade80] border-[#4ade80]/40",
+    dot: "bg-[#4ade80]",
   },
   transfer: {
     title: "Wallet Transfer",
     icon: ArrowRightLeft,
-    color: "bg-indigo-500/20 text-indigo-400 border-indigo-500/30",
-    dot: "bg-indigo-400",
+    color: "bg-[#43cae8]/15 text-[#43cae8] border-[#43cae8]/40",
+    dot: "bg-[#43cae8]",
   },
 };
 
 function historyTitle(item: ApiHistoryItem): string {
   if (item.type === "resell") {
-    // A listing is recorded seller → zero address; a sale is seller → buyer.
     return item.toWallet === ZERO_ADDRESS ? "Listed on Marketplace" : "Resale Purchase";
   }
   return HISTORY_META[item.type]?.title ?? item.type;
@@ -149,6 +150,15 @@ function TicketDetail({
   const [now] = useState(() => Date.now());
   const salesOpen = ticket.saleDeadline ? new Date(ticket.saleDeadline).getTime() > now : false;
 
+  useEffect(() => {
+    if (!isListingModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && busy !== "list") setIsListingModalOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isListingModalOpen, busy]);
+
   const copyToClipboard = (
     text: string,
     setFn: React.Dispatch<React.SetStateAction<boolean>>
@@ -162,22 +172,22 @@ function TicketDetail({
     switch (status) {
       case "ACTIVE":
         return (
-          <span className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 backdrop-blur-md flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-            ACTIVE PASS
+          <span className="px-3 py-1 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#4ade80]/15 text-[#4ade80] border border-[#4ade80]/45 inline-flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#4ade80]" aria-hidden="true" />
+            Active Pass
           </span>
         );
       case "RESALE":
         return (
-          <span className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40 backdrop-blur-md flex items-center gap-1.5">
-            <Tag className="w-3.5 h-3.5" />
-            LISTED FOR RESALE ({formatEth(ticket.resalePriceEth)} ETH)
+          <span className="px-3 py-1 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#fbbf24]/15 text-[#fbbf24] border border-[#fbbf24]/45 inline-flex items-center gap-1.5">
+            <Tag className="w-3.5 h-3.5" aria-hidden="true" />
+            Listed ({formatEth(ticket.resalePriceEth)} ETH)
           </span>
         );
       case "USED":
         return (
-          <span className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-rose-500/20 text-rose-400 border border-rose-500/30 backdrop-blur-md">
-            USED / EXPIRED
+          <span className="px-3 py-1 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#f87171]/15 text-[#f87171] border border-[#f87171]/45">
+            Used
           </span>
         );
       default:
@@ -230,117 +240,106 @@ function TicketDetail({
   };
 
   return (
-    <div className="min-h-screen bg-[#07090E] py-10 px-4 sm:px-6 lg:px-8 text-white max-w-7xl mx-auto space-y-8">
-      {/* Back Button & Breadcrumbs */}
-      <div className="flex items-center justify-between">
+    <div className="min-h-screen py-10 px-4 sm:px-6 lg:px-8 text-[#f7f6fa] max-w-7xl mx-auto space-y-8">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <Link
           href="/my-tickets"
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gray-900/80 border border-gray-800 text-xs font-semibold text-gray-300 hover:text-white hover:border-emerald-500/40 transition-colors"
+          className="inline-flex items-center gap-2 min-h-[40px] px-3.5 rounded-[2px] bg-[#100e1b] border border-white/20 font-mono text-xs uppercase tracking-[0.06em] text-[#d4d2e3] hover:text-[#d8f658] hover:border-[#d8f658] transition-colors"
         >
-          <ChevronLeft className="w-4 h-4" />
-          <span>Back to Ticket Gallery</span>
+          <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+          <span>Back to My Tickets</span>
         </Link>
 
-        <div className="flex items-center gap-2">
-          {getStatusBadge(ticket.status)}
-        </div>
+        <div>{getStatusBadge(ticket.status)}</div>
       </div>
 
-      {/* Main Grid: Showcase Card (Left) & Provenance Timeline / Details (Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        {/* LEFT COLUMN: NFT Showcase Card & Actions */}
+        {/* LEFT COLUMN */}
         <div className="lg:col-span-1 space-y-6">
-          {/* Visual Metallic NFT Card Container */}
-          <div className="relative rounded-3xl bg-[#0B0F17] border border-emerald-500/30 overflow-hidden shadow-2xl shadow-emerald-950/30 p-5 space-y-5">
-            {/* Poster Showcase Container */}
-            <div className="relative w-full h-80 rounded-2xl overflow-hidden bg-gray-900 border border-white/10 group">
+          <div className="board-panel-strong p-5 space-y-5">
+            <div className="relative w-full aspect-[4/3] rounded-[2px] overflow-hidden bg-[#0b0915] border border-white/14">
               <Poster
                 src={ticket.posterUrl}
                 alt={ticket.eventTitle}
-                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                className="w-full h-full object-cover"
               />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#0B0F17] via-transparent to-black/50" />
-
-              {/* Holographic Token ID Badge */}
-              <div className="absolute top-4 left-4 px-3.5 py-1.5 rounded-xl bg-black/80 backdrop-blur-md border border-emerald-500/40 text-emerald-400 text-xs font-mono font-bold flex items-center gap-1.5 shadow-xl">
-                <Sparkles className="w-4 h-4 text-cyan-400" />
-                <span>Token ID #{ticket.tokenId}</span>
+              <div className="absolute top-3 left-3 px-2.5 py-1 rounded-[2px] bg-[#07060c]/90 border border-[#d8f658]/50 text-[#d8f658] font-mono text-xs font-semibold">
+                TOKEN #{ticket.tokenId}
               </div>
-
-              {/* Security Shield Overlay Badge */}
-              <div className="absolute bottom-4 right-4 px-3 py-1.5 rounded-xl bg-black/80 backdrop-blur-md border border-white/10 text-xs font-medium text-gray-200 flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                <span>Verified ERC-721</span>
+              <div className="absolute bottom-3 right-3 px-2.5 py-1 rounded-[2px] bg-[#07060c]/90 border border-white/20 font-mono text-[11px] text-[#f7f6fa] inline-flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#4ade80]" aria-hidden="true" />
+                <span>ERC-721</span>
               </div>
             </div>
 
-            {/* Title & Metadata */}
             <div className="space-y-3">
-              <h2 className="text-xl font-extrabold text-white leading-snug">
+              <h1 className="font-display text-xl font-extrabold uppercase text-[#f7f6fa] leading-snug">
                 {ticket.eventTitle}
-              </h2>
+              </h1>
 
-              <div className="space-y-2 text-xs text-gray-300 border-y border-gray-800/80 py-3">
+              <div className="space-y-2 font-mono text-xs text-[#d4d2e3] border-y border-white/14 py-3">
                 <div className="flex items-center gap-2">
-                  <Calendar className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+                  <Calendar className="w-4 h-4 text-[#43cae8] shrink-0" aria-hidden="true" />
                   <span>{formatDateTime(ticket.eventDate)}</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <MapPin className="w-4 h-4 text-cyan-400 flex-shrink-0" />
+                  <MapPin className="w-4 h-4 text-[#9d9bb5] shrink-0" aria-hidden="true" />
                   <span>{ticket.venue}</span>
                 </div>
               </div>
             </div>
 
-            {/* Action CTAs */}
-            <div className="space-y-3 pt-1">
+            <div className="space-y-3">
               {ticket.status === "ACTIVE" && (
                 <button
+                  type="button"
                   onClick={() => setIsQRModalOpen(true)}
-                  className="w-full py-3.5 px-4 rounded-2xl font-extrabold text-xs tracking-wider bg-gradient-to-r from-emerald-500 via-cyan-400 to-emerald-500 hover:from-emerald-400 hover:to-cyan-400 text-black flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 transition-all active:scale-[0.98]"
+                  className="w-full min-h-[46px] px-4 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#d8f658] hover:bg-[#c5e83a] text-[#07060c] flex items-center justify-center gap-2 transition-colors"
                 >
-                  <QrCode className="w-4 h-4" />
-                  <span>View Dynamic Entry QR</span>
+                  <QrCode className="w-4 h-4" aria-hidden="true" />
+                  <span>Open 30s Entry QR</span>
                 </button>
               )}
 
               {ticket.status === "ACTIVE" && salesOpen && (
                 <button
+                  type="button"
                   onClick={() => {
                     setActionError(null);
                     setIsListingModalOpen(true);
                   }}
-                  className="w-full py-3 px-4 rounded-2xl font-bold text-xs bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center gap-2 transition-colors"
+                  className="w-full min-h-[44px] px-4 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#07060c] hover:border-[#fbbf24] text-[#fbbf24] border border-[#fbbf24]/45 flex items-center justify-center gap-2 transition-colors"
                 >
-                  <Tag className="w-4 h-4" />
-                  <span>List Ticket for Resale</span>
+                  <Tag className="w-4 h-4" aria-hidden="true" />
+                  <span>List for Resale</span>
                 </button>
               )}
 
               {ticket.status === "RESALE" && (
                 <>
-                  <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs text-center font-medium">
-                    Listed on the resale marketplace for {formatEth(ticket.resalePriceEth)} ETH
+                  <div className="p-3 rounded-[2px] bg-[#fbbf24]/10 border border-[#fbbf24]/40 text-[#fbbf24] font-mono text-xs text-center">
+                    Listed for {formatEth(ticket.resalePriceEth)} ETH
                   </div>
                   <button
+                    type="button"
                     onClick={handleCancelListing}
                     disabled={busy !== null}
-                    className="w-full py-3 px-4 rounded-2xl font-bold text-xs bg-gray-900 hover:bg-gray-800 text-gray-200 border border-gray-700 flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                    className="w-full min-h-[44px] px-4 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#07060c] hover:border-white/40 text-[#f7f6fa] border border-white/25 flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
                   >
-                    {busy === "cancel" ? <Loader2 className="w-4 h-4 animate-spin" /> : <XCircle className="w-4 h-4" />}
-                    <span>{busy === "cancel" ? "Cancelling…" : "Cancel Listing"}</span>
+                    {busy === "cancel" ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <XCircle className="w-4 h-4" aria-hidden="true" />}
+                    <span>{busy === "cancel" ? "Cancelling..." : "Cancel Listing"}</span>
                   </button>
                 </>
               )}
 
               {ticket.status === "USED" && (
-                <div className="p-3 rounded-2xl bg-gray-800/60 border border-gray-700 text-gray-300 text-xs text-center font-medium">
+                <div className="p-3 rounded-[2px] bg-[#07060c] border border-white/14 text-[#d4d2e3] font-mono text-xs text-center">
                   Checked in{ticket.usedAt ? ` on ${formatDateTime(ticket.usedAt)}` : ""}
                 </div>
               )}
 
               {actionError && !isListingModalOpen && (
-                <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs">
+                <div role="alert" className="p-3 rounded-[2px] bg-[#f87171]/10 border border-[#f87171]/45 text-[#f87171] text-xs">
                   {actionError}
                 </div>
               )}
@@ -348,120 +347,85 @@ function TicketDetail({
           </div>
         </div>
 
-        {/* RIGHT COLUMN: On-Chain Details & Provenance History Timeline */}
-        <div className="lg:col-span-2 space-y-8">
-          {/* On-Chain Provenance Overview Card */}
-          <div className="p-6 sm:p-8 rounded-3xl bg-[#0B0F17] border border-gray-800/80 space-y-6">
-            <div className="flex items-center justify-between border-b border-gray-800 pb-4">
-              <div className="flex items-center gap-2 text-emerald-400 font-bold text-sm tracking-wider uppercase">
-                <Layers className="w-4 h-4" />
-                <h2>NFT Token Specifications</h2>
+        {/* RIGHT COLUMN */}
+        <div className="lg:col-span-2 space-y-6">
+          <div className="board-panel p-6 sm:p-8 space-y-5">
+            <div className="flex items-center justify-between border-b border-white/14 pb-4">
+              <div className="flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-[0.08em] text-[#d8f658]">
+                <Layers className="w-4 h-4" aria-hidden="true" />
+                <h2>Token Specifications</h2>
               </div>
-              <span className="text-xs font-mono text-gray-400">
-                Optimism Sepolia L2
-              </span>
+              <span className="font-mono text-xs text-[#9d9bb5]">ERC-721</span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {/* Owner Wallet */}
-              <div className="p-4 rounded-2xl bg-gray-900/60 border border-gray-800 space-y-1">
-                <span className="text-xs text-gray-400 block font-medium">
-                  Current Owner Wallet
-                </span>
+              <div className="p-4 rounded-[2px] bg-[#07060c] border border-white/14 space-y-1.5">
+                <span className="font-mono text-[11px] uppercase text-[#9d9bb5] block">Owner Wallet</span>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-mono text-gray-200 truncate">
-                    {ticket.ownerWallet}
-                  </span>
+                  <span className="text-xs font-mono text-[#f7f6fa] truncate">{ticket.ownerWallet}</span>
                   <button
-                    onClick={() =>
-                      copyToClipboard(ticket.ownerWallet, setCopiedWallet)
-                    }
-                    className="p-1 text-gray-400 hover:text-emerald-400 transition-colors"
+                    type="button"
+                    onClick={() => copyToClipboard(ticket.ownerWallet, setCopiedWallet)}
+                    className="p-1 text-[#9d9bb5] hover:text-[#d8f658]"
+                    aria-label="Copy owner wallet"
                   >
-                    {copiedWallet ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" />
-                    )}
+                    {copiedWallet ? <Check className="w-3.5 h-3.5 text-[#4ade80]" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
                   </button>
                 </div>
               </div>
 
-              {/* Mint Date */}
-              <div className="p-4 rounded-2xl bg-gray-900/60 border border-gray-800 space-y-1">
-                <span className="text-xs text-gray-400 block font-medium">
-                  Mint Timestamp
-                </span>
-                <span className="text-xs font-mono text-gray-200 block">
-                  {formatDateTime(ticket.mintedAt)}
-                </span>
+              <div className="p-4 rounded-[2px] bg-[#07060c] border border-white/14 space-y-1.5">
+                <span className="font-mono text-[11px] uppercase text-[#9d9bb5] block">Mint Timestamp</span>
+                <span className="text-xs font-mono text-[#f7f6fa] block">{formatDateTime(ticket.mintedAt)}</span>
               </div>
 
-              {/* Mint Tx Hash */}
-              <div className="p-4 rounded-2xl bg-gray-900/60 border border-gray-800 space-y-1 sm:col-span-2">
-                <span className="text-xs text-gray-400 block font-medium">
-                  Mint Transaction Hash
-                </span>
+              <div className="p-4 rounded-[2px] bg-[#07060c] border border-white/14 space-y-1.5 sm:col-span-2">
+                <span className="font-mono text-[11px] uppercase text-[#9d9bb5] block">Mint Transaction Hash</span>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-mono text-emerald-400 truncate">
-                    {ticket.mintTxHash}
-                  </span>
-                  <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-mono text-[#d8f658] truncate">{ticket.mintTxHash}</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
-                      onClick={() =>
-                        copyToClipboard(ticket.mintTxHash, setCopiedTx)
-                      }
-                      className="p-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300 transition-colors"
-                      title="Copy Transaction Hash"
+                      type="button"
+                      onClick={() => copyToClipboard(ticket.mintTxHash, setCopiedTx)}
+                      className="p-1.5 rounded-[2px] bg-[#100e1b] border border-white/14 hover:border-[#d8f658] text-[#d4d2e3]"
+                      aria-label="Copy transaction hash"
                     >
-                      {copiedTx ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
+                      {copiedTx ? <Check className="w-3.5 h-3.5 text-[#4ade80]" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
                     </button>
                     <a
                       href={explorerTxUrl(ticket.mintTxHash)}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="p-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300 transition-colors"
-                      title="View on Explorer"
+                      className="p-1.5 rounded-[2px] bg-[#100e1b] border border-white/14 hover:border-[#d8f658] text-[#d4d2e3]"
+                      aria-label="View transaction on explorer"
                     >
-                      <ExternalLink className="w-3.5 h-3.5" />
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                     </a>
                   </div>
                 </div>
               </div>
 
-              {/* IPFS Token URI Link */}
-              <div className="p-4 rounded-2xl bg-gray-900/60 border border-gray-800 space-y-1 sm:col-span-2">
-                <span className="text-xs text-gray-400 block font-medium">
-                  IPFS Token URI Metadata
-                </span>
+              <div className="p-4 rounded-[2px] bg-[#07060c] border border-white/14 space-y-1.5 sm:col-span-2">
+                <span className="font-mono text-[11px] uppercase text-[#9d9bb5] block">IPFS Token URI</span>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-mono text-cyan-400 truncate">
-                    {ticket.tokenURI}
-                  </span>
-                  <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-mono text-[#43cae8] truncate">{ticket.tokenURI}</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
-                      onClick={() =>
-                        copyToClipboard(ticket.tokenURI, setCopiedURI)
-                      }
-                      className="p-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300 transition-colors"
+                      type="button"
+                      onClick={() => copyToClipboard(ticket.tokenURI, setCopiedURI)}
+                      className="p-1.5 rounded-[2px] bg-[#100e1b] border border-white/14 hover:border-[#d8f658] text-[#d4d2e3]"
+                      aria-label="Copy token URI"
                     >
-                      {copiedURI ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
+                      {copiedURI ? <Check className="w-3.5 h-3.5 text-[#4ade80]" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
                     </button>
                     <a
                       href={ipfsToHttp(ticket.tokenURI)}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="p-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300 transition-colors"
+                      className="p-1.5 rounded-[2px] bg-[#100e1b] border border-white/14 hover:border-[#d8f658] text-[#d4d2e3]"
+                      aria-label="Open token metadata"
                     >
-                      <ExternalLink className="w-3.5 h-3.5" />
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                     </a>
                   </div>
                 </div>
@@ -469,85 +433,77 @@ function TicketDetail({
             </div>
           </div>
 
-          {/* On-Chain Provenance History Timeline */}
-          <div className="p-6 sm:p-8 rounded-3xl bg-[#0B0F17] border border-gray-800/80 space-y-6">
-            <div className="flex items-center justify-between border-b border-gray-800 pb-4">
-              <div className="flex items-center gap-2 text-cyan-400 font-bold text-sm tracking-wider uppercase">
-                <Clock className="w-4 h-4" />
+          {/* Provenance History */}
+          <div className="board-panel p-6 sm:p-8 space-y-5">
+            <div className="flex items-center justify-between border-b border-white/14 pb-4">
+              <div className="flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-[0.08em] text-[#43cae8]">
+                <Clock className="w-4 h-4" aria-hidden="true" />
                 <h2>On-Chain Provenance Timeline</h2>
               </div>
-              <span className="text-xs text-gray-400">
-                {history.length} Lifecycle Events
-              </span>
+              <span className="font-mono text-xs text-[#9d9bb5]">{history.length} events</span>
             </div>
 
-            {/* Timeline List */}
-            <div className="relative pl-6 space-y-8 before:absolute before:left-2.5 before:top-2 before:bottom-2 before:w-0.5 before:bg-gradient-to-b before:from-emerald-500 before:via-cyan-500 before:to-gray-800">
+            <div className="relative pl-6 space-y-5 before:absolute before:left-2 before:top-2 before:bottom-2 before:w-px before:bg-white/20">
               {history.length === 0 && (
-                <p className="text-xs text-gray-400">No confirmed transactions recorded yet.</p>
+                <p className="font-mono text-xs text-[#9d9bb5]">No confirmed transactions recorded yet.</p>
               )}
               {history.map((item, index) => {
                 const meta = HISTORY_META[item.type] ?? HISTORY_META.transfer;
                 const IconComponent = meta.icon;
 
                 return (
-                  <div key={index} className="relative group">
-                    {/* Timeline Dot Marker */}
-                    <div className={`absolute -left-[31px] top-1 w-4 h-4 rounded-full border-2 border-[#0B0F17] ${meta.dot} shadow-md`} />
-
-                    {/* Timeline Entry Card */}
-                    <div className="p-4 rounded-2xl bg-gray-900/60 border border-gray-800/80 space-y-2 hover:border-gray-700 transition-colors">
+                  <div key={index} className="relative">
+                    <div className={`absolute -left-[21px] top-4 w-2.5 h-2.5 rounded-full ${meta.dot}`} aria-hidden="true" />
+                    <div className="p-4 rounded-[2px] bg-[#07060c] border border-white/14 space-y-2.5">
                       <div className="flex items-center justify-between flex-wrap gap-2">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2.5">
                           <span
-                            className={`px-2.5 py-0.5 rounded-full text-xs font-bold border flex items-center gap-1 ${meta.color}`}
+                            className={`px-2 py-0.5 rounded-[2px] font-mono text-[11px] font-semibold uppercase border inline-flex items-center gap-1 ${meta.color}`}
                           >
-                            <IconComponent className="w-3 h-3" />
+                            <IconComponent className="w-3 h-3" aria-hidden="true" />
                             {historyTitle(item)}
                           </span>
                           {item.price > 0 && (
-                            <span className="text-xs font-bold text-emerald-400">
+                            <span className="font-mono text-xs font-semibold text-[#d8f658] tabular-nums">
                               {formatEth(item.price)} ETH
                             </span>
                           )}
                         </div>
-                        <span className="text-xs text-gray-400 font-mono">
+                        <span className="font-mono text-[11px] text-[#9d9bb5]">
                           {formatDateTime(item.timestamp)}
                         </span>
                       </div>
 
-                      {/* From / To Info */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-gray-300 pt-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-[#d4d2e3]">
                         <div>
-                          <span className="text-gray-400 block text-[11px]">From</span>
-                          <span className="font-mono text-gray-200 truncate block">
-                            {item.fromWallet === ZERO_ADDRESS ? "—" : item.fromWallet}
+                          <span className="font-mono text-[10px] uppercase text-[#9d9bb5] block">From</span>
+                          <span className="font-mono text-[#f7f6fa] truncate block">
+                            {item.fromWallet === ZERO_ADDRESS ? "Mint Contract" : item.fromWallet}
                           </span>
                         </div>
                         <div>
-                          <span className="text-gray-400 block text-[11px]">To</span>
-                          <span className="font-mono text-gray-200 truncate block">
+                          <span className="font-mono text-[10px] uppercase text-[#9d9bb5] block">To</span>
+                          <span className="font-mono text-[#f7f6fa] truncate block">
                             {item.toWallet === ZERO_ADDRESS
                               ? item.type === "resell"
-                                ? "Resale marketplace"
-                                : "—"
+                                ? "Resale Marketplace"
+                                : "None"
                               : item.toWallet}
                           </span>
                         </div>
                       </div>
 
-                      {/* Transaction Hash */}
                       {isRealTxHash(item.txHash) && (
-                        <div className="pt-2 border-t border-gray-800/60 flex items-center justify-between text-[11px] text-gray-400">
-                          <span className="font-mono truncate">Tx: {item.txHash}</span>
+                        <div className="pt-2 border-t border-white/14 flex items-center justify-between font-mono text-[11px] text-[#9d9bb5]">
+                          <span className="truncate">Tx: {item.txHash}</span>
                           <a
                             href={explorerTxUrl(item.txHash)}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="text-cyan-400 hover:text-cyan-300 flex items-center gap-1 ml-2 flex-shrink-0"
+                            className="text-[#43cae8] hover:underline inline-flex items-center gap-1 ml-2 shrink-0"
                           >
                             <span>Explorer</span>
-                            <ExternalLink className="w-3 h-3" />
+                            <ExternalLink className="w-3 h-3" aria-hidden="true" />
                           </a>
                         </div>
                       )}
@@ -560,85 +516,91 @@ function TicketDetail({
         </div>
       </div>
 
-      {/* Dynamic Entry QR Code Modal */}
       <DynamicQRModal
         isOpen={isQRModalOpen}
         onClose={() => setIsQRModalOpen(false)}
         ticket={ticket}
       />
 
-      {/* Resale Listing Modal */}
       {isListingModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
-            className="fixed inset-0 bg-black/80 backdrop-blur-md"
+            className="fixed inset-0 bg-[#07060c]/80 backdrop-blur-sm"
             onClick={() => busy !== "list" && setIsListingModalOpen(false)}
+            aria-hidden="true"
           />
-          <div className="relative z-10 w-full max-w-md bg-[#0B0F17] border border-amber-500/30 rounded-3xl p-6 shadow-2xl space-y-4 text-white">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="list-resale-title"
+            className="relative z-10 w-full max-w-md bg-[#100e1b] border border-white/28 rounded-[4px] p-6 shadow-2xl space-y-4 text-[#f7f6fa]"
+          >
             <div className="flex items-center gap-2">
-              <Tag className="w-5 h-5 text-amber-400" />
-              <h3 className="text-lg font-bold">List Ticket for Resale</h3>
+              <Tag className="w-5 h-5 text-[#fbbf24]" aria-hidden="true" />
+              <h3 id="list-resale-title" className="font-display text-lg font-extrabold uppercase">
+                List Ticket for Resale
+              </h3>
             </div>
-            <p className="text-xs text-gray-400">
+            <p className="text-xs text-[#d4d2e3]">
               Set your resale price. The smart contract rejects any price above the organizer&apos;s resale cap.
             </p>
 
-            <form onSubmit={handleListResaleSubmit} className="space-y-4 pt-2">
+            <form onSubmit={handleListResaleSubmit} className="space-y-4 pt-1">
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-gray-300 block">
+                <label htmlFor="resale-price-input" className="font-mono text-[11px] uppercase tracking-[0.06em] text-[#9d9bb5] block">
                   Resale Price (ETH)
                 </label>
                 <div className="relative">
                   <input
+                    id="resale-price-input"
                     type="number"
                     step="any"
                     min="0"
                     value={resalePriceInput}
                     onChange={(e) => setResalePriceInput(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-xl bg-gray-900 border border-gray-800 text-sm text-white focus:outline-none focus:border-amber-500/60"
+                    className="w-full h-11 px-3.5 pr-14 rounded-[2px] bg-[#07060c] border border-white/20 font-mono text-sm text-[#f7f6fa] focus:outline-none focus:border-[#d8f658]"
                     required
                   />
-                  <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-mono text-amber-400 font-bold">
+                  <span className="absolute right-3.5 top-1/2 -translate-y-1/2 font-mono text-xs text-[#fbbf24] font-semibold">
                     ETH
                   </span>
                 </div>
                 {ticket.maxResalePriceEth !== null && (
-                  <span className="text-[11px] text-gray-400 block">
+                  <span className="font-mono text-[11px] text-[#9d9bb5] block">
                     Max Allowed Cap: {formatEth(ticket.maxResalePriceEth)} ETH
                   </span>
                 )}
               </div>
 
-              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
+              <div className="p-3 rounded-[2px] bg-[#07060c] border border-[#fbbf24]/40 text-[#fbbf24] text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>
-                  The ticket stays in your wallet while listed. You cannot use it for entry until you cancel the
-                  listing. Your wallet signs one transaction to list it.
+                  The ticket stays in your wallet while listed. You cannot use it for entry until you cancel the listing.
                 </span>
               </div>
 
               {actionError && (
-                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs">
+                <div role="alert" className="p-3 rounded-[2px] bg-[#f87171]/10 border border-[#f87171]/45 text-[#f87171] text-xs">
                   {actionError}
                 </div>
               )}
 
-              <div className="flex gap-3 pt-2">
+              <div className="flex gap-3 pt-1">
                 <button
                   type="button"
                   disabled={busy === "list"}
                   onClick={() => setIsListingModalOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl text-xs font-semibold bg-gray-800 text-gray-300 hover:bg-gray-700 transition-colors"
+                  className="flex-1 min-h-[44px] rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#07060c] text-[#d4d2e3] border border-white/25 hover:text-[#f7f6fa]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={busy === "list"}
-                  className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-black shadow-lg shadow-amber-500/20 transition-all disabled:opacity-60 flex items-center justify-center gap-2"
+                  className="flex-1 min-h-[44px] rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#d8f658] hover:bg-[#c5e83a] text-[#07060c] disabled:opacity-50 flex items-center justify-center gap-2"
                 >
-                  {busy === "list" && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  {busy === "list" ? "Listing…" : "Confirm Listing"}
+                  {busy === "list" && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                  {busy === "list" ? "Listing..." : "Confirm Listing"}
                 </button>
               </div>
             </form>

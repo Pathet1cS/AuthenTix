@@ -10,7 +10,6 @@ import {
   Loader2,
   Rocket,
   ShieldCheck,
-  Sparkles,
   AlertTriangle,
 } from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
@@ -38,7 +37,7 @@ const EMPTY: EventFormValues = {
 };
 
 const input =
-  'w-full px-4 py-2.5 rounded-xl bg-gray-900/80 border border-gray-800 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-emerald-500/60';
+  'w-full min-h-[44px] px-3.5 py-2.5 rounded-[2px] bg-[#07060c] border border-white/20 text-sm text-[#f7f6fa] placeholder-[#9d9bb5] focus:outline-none focus:border-[#d8f658]';
 
 export default function NewEventPage() {
   const { session, status } = useAuth();
@@ -46,25 +45,24 @@ export default function NewEventPage() {
 
   return (
     <div className="min-h-screen pb-20 pt-8 px-4 sm:px-6 lg:px-8 max-w-4xl mx-auto">
-      <div className="mb-8">
+      <div className="mb-8 space-y-2">
         <Link
           href="/organizer/dashboard"
-          className="text-xs font-mono text-emerald-400 hover:underline inline-flex items-center gap-1 mb-2"
+          className="font-mono text-xs uppercase tracking-[0.06em] text-[#d8f658] hover:underline inline-flex items-center gap-1.5"
         >
-          <ArrowLeft className="w-3.5 h-3.5" /> Back to Organizer Studio
+          <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" /> Back to Organizer Studio
         </Link>
-        <h1 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight flex items-center gap-3">
-          <Sparkles className="w-8 h-8 text-emerald-400" /> Create Event
+        <h1 className="font-display text-3xl sm:text-4xl font-extrabold uppercase text-[#f7f6fa] tracking-tight">
+          Create Event
         </h1>
-        <p className="text-sm text-gray-400 mt-2 max-w-2xl">
-          The poster and ERC-721 metadata go to IPFS, then the event is registered on the ticket contract with its
-          resale cap and sale deadline. Tickets go on sale as soon as registration confirms.
+        <p className="text-sm text-[#d4d2e3] max-w-2xl">
+          The poster and ERC-721 metadata upload to IPFS, then the event registers on the ticket contract with its resale cap and sale deadline.
         </p>
       </div>
 
       {!session ? (
         status === 'signing-in' ? (
-          <LoadingState label="Signing in…" />
+          <LoadingState label="Signing in..." />
         ) : (
           <SignInRequired message="Sign in with an organizer account to create events." />
         )
@@ -90,12 +88,12 @@ function Field({
 }) {
   return (
     <label className="block space-y-1.5">
-      <span className="text-xs font-semibold text-gray-300">{label}</span>
+      <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-[#d4d2e3] block">{label}</span>
       {children}
       {error ? (
-        <span className="text-[11px] text-rose-400 block">{error}</span>
+        <span className="font-mono text-[11px] text-[#f87171] block">{error}</span>
       ) : (
-        hint && <span className="text-[11px] text-gray-500 block">{hint}</span>
+        hint && <span className="font-mono text-[11px] text-[#9d9bb5] block">{hint}</span>
       )}
     </label>
   );
@@ -137,11 +135,11 @@ function EventForm({ token }: { token: string }) {
 
   if (created) {
     return (
-      <div className="rounded-3xl bg-[#0B0F17] border border-emerald-500/30 p-8 text-center space-y-5">
-        <CheckCircle2 className="w-16 h-16 text-emerald-400 mx-auto" />
+      <div className="board-panel-strong p-8 text-center space-y-5">
+        <CheckCircle2 className="w-14 h-14 text-[#4ade80] mx-auto" aria-hidden="true" />
         <div>
-          <h3 className="text-2xl font-black text-white">Event Created</h3>
-          <p className="text-sm text-gray-400 mt-1">
+          <h2 className="font-display text-2xl font-extrabold uppercase text-[#f7f6fa]">Event Created</h2>
+          <p className="text-sm text-[#d4d2e3] mt-1">
             {created.name} is registered on-chain as event #{created.onChainEventId} and is now on sale.
           </p>
         </div>
@@ -150,21 +148,21 @@ function EventForm({ token }: { token: string }) {
             href={explorerTxUrl(created.onChainTxHash)}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-xs text-cyan-400 hover:underline font-mono"
+            className="inline-flex items-center gap-1.5 text-xs text-[#43cae8] hover:underline font-mono"
           >
-            Registration transaction <ExternalLink className="w-3 h-3" />
+            Registration transaction <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
           </a>
         )}
         <div className="flex flex-col sm:flex-row gap-3 justify-center">
           <Link
             href={`/events/${created._id}`}
-            className="px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-black"
+            className="min-h-[44px] px-5 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#d8f658] hover:bg-[#c5e83a] text-[#07060c] inline-flex items-center justify-center"
           >
             View Event Page
           </Link>
           <Link
             href="/organizer/dashboard"
-            className="px-5 py-2.5 rounded-xl text-xs font-semibold bg-gray-900 border border-gray-800 text-gray-200"
+            className="min-h-[44px] px-5 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#07060c] border border-white/25 text-[#f7f6fa] inline-flex items-center justify-center"
           >
             Back to Dashboard
           </Link>
@@ -175,15 +173,15 @@ function EventForm({ token }: { token: string }) {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6" noValidate>
-      <section className="rounded-3xl bg-[#0B0F17] border border-gray-800 p-6 space-y-4">
-        <h2 className="text-sm font-bold text-emerald-400 uppercase tracking-wider">1. Event details</h2>
+      <section className="board-panel p-6 space-y-4">
+        <h2 className="font-mono text-xs font-semibold text-[#d8f658] uppercase tracking-[0.08em]">1. Event Details</h2>
         <Field label="Event name" error={errors.name}>
           <input className={input} value={values.name} onChange={set('name')} maxLength={120} />
         </Field>
         <Field label="Description" error={errors.description}>
           <textarea className={input} rows={4} value={values.description} onChange={set('description')} maxLength={2000} />
         </Field>
-        <Field label="Location" error={errors.location}>
+        <Field label="Venue & city" error={errors.location}>
           <input className={input} value={values.location} onChange={set('location')} maxLength={200} />
         </Field>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -200,15 +198,15 @@ function EventForm({ token }: { token: string }) {
         </div>
       </section>
 
-      <section className="rounded-3xl bg-[#0B0F17] border border-gray-800 p-6 space-y-4">
-        <h2 className="text-sm font-bold text-cyan-400 uppercase tracking-wider">2. Poster</h2>
+      <section className="board-panel p-6 space-y-4">
+        <h2 className="font-mono text-xs font-semibold text-[#43cae8] uppercase tracking-[0.08em]">2. Poster</h2>
         <div className="flex flex-col sm:flex-row gap-4 items-start">
-          <div className="w-full sm:w-56 h-40 rounded-2xl bg-gray-900 border border-dashed border-gray-700 overflow-hidden flex items-center justify-center">
+          <div className="w-full sm:w-56 aspect-[16/10] rounded-[2px] bg-[#07060c] border border-dashed border-white/25 overflow-hidden flex items-center justify-center shrink-0">
             {posterPreview ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={posterPreview} alt="Poster preview" className="w-full h-full object-cover" />
             ) : (
-              <ImagePlus className="w-8 h-8 text-gray-600" />
+              <ImagePlus className="w-8 h-8 text-[#9d9bb5]" aria-hidden="true" />
             )}
           </div>
           <Field label="Poster image" error={errors.poster} hint="JPEG, PNG or WebP, up to 5 MB. Uploaded to IPFS.">
@@ -216,44 +214,43 @@ function EventForm({ token }: { token: string }) {
               type="file"
               accept={POSTER_TYPES.join(',')}
               onChange={(e) => setPoster(e.target.files?.[0] ?? null)}
-              className="block text-xs text-gray-300 file:mr-3 file:px-3 file:py-2 file:rounded-lg file:border-0 file:bg-gray-800 file:text-gray-200"
+              className="block font-mono text-xs text-[#d4d2e3] file:mr-3 file:px-3.5 file:py-2 file:rounded-[2px] file:border file:border-white/25 file:bg-[#07060c] file:text-[#f7f6fa] file:font-mono file:text-xs file:uppercase"
             />
           </Field>
         </div>
       </section>
 
-      <section className="rounded-3xl bg-[#0B0F17] border border-gray-800 p-6 space-y-4">
-        <h2 className="text-sm font-bold text-amber-400 uppercase tracking-wider">3. Pricing & supply</h2>
+      <section className="board-panel p-6 space-y-4">
+        <h2 className="font-mono text-xs font-semibold text-[#fbbf24] uppercase tracking-[0.08em]">3. Pricing &amp; Supply</h2>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <Field label="Ticket price (ETH)" error={errors.ticketPrice} hint="0 for a free event.">
-            <input type="number" step="any" min="0" className={input} value={values.ticketPrice} onChange={set('ticketPrice')} />
+            <input type="number" step="any" min="0" className={`${input} font-mono`} value={values.ticketPrice} onChange={set('ticketPrice')} />
           </Field>
-          <Field label="Max resale price (ETH)" error={errors.maxResalePrice} hint="Enforced by the contract.">
+          <Field label="Max resale price (ETH)" error={errors.maxResalePrice} hint="Enforced by contract.">
             <input
               type="number"
               step="any"
               min="0"
-              className={input}
+              className={`${input} font-mono`}
               value={values.maxResalePrice}
               onChange={set('maxResalePrice')}
             />
           </Field>
           <Field label="Total capacity" error={errors.totalCapacity}>
-            <input type="number" step="1" min="1" className={input} value={values.totalCapacity} onChange={set('totalCapacity')} />
+            <input type="number" step="1" min="1" className={`${input} font-mono`} value={values.totalCapacity} onChange={set('totalCapacity')} />
           </Field>
         </div>
-        <div className="flex items-start gap-2 p-3 rounded-xl bg-cyan-500/5 border border-cyan-500/20 text-xs text-cyan-200">
-          <ShieldCheck className="w-4 h-4 flex-shrink-0 mt-0.5" />
+        <div className="flex items-start gap-2.5 p-3.5 rounded-[2px] bg-[#07060c] border border-[#43cae8]/35 text-xs text-[#d4d2e3]">
+          <ShieldCheck className="w-4 h-4 text-[#43cae8] shrink-0 mt-0.5" aria-hidden="true" />
           <span>
-            Buyers pay {Number(values.ticketPrice) > 0 ? `${formatEth(Number(values.ticketPrice))} ETH` : 'nothing'} to your
-            signed-in wallet. Each wallet can hold at most 4 tickets for this event.
+            Buyers pay {Number(values.ticketPrice) > 0 ? `${formatEth(Number(values.ticketPrice))} ETH` : 'nothing'} directly to your signed-in wallet. Each wallet can hold at most 4 tickets for this event.
           </span>
         </div>
       </section>
 
       {submitError && (
-        <div className="flex items-start gap-2 p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-200">
-          <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+        <div role="alert" className="flex items-start gap-2.5 p-4 rounded-[2px] bg-[#f87171]/10 border border-[#f87171]/50 text-sm text-[#f87171]">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
           <span>{submitError}</span>
         </div>
       )}
@@ -261,10 +258,10 @@ function EventForm({ token }: { token: string }) {
       <button
         type="submit"
         disabled={submitting}
-        className="w-full py-4 rounded-2xl font-black text-sm bg-gradient-to-r from-emerald-400 via-cyan-400 to-emerald-400 text-black hover:brightness-110 disabled:opacity-60 flex items-center justify-center gap-2"
+        className="w-full min-h-[48px] rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#d8f658] hover:bg-[#c5e83a] text-[#07060c] disabled:opacity-50 flex items-center justify-center gap-2 transition-colors"
       >
-        {submitting ? <Loader2 className="w-5 h-5 animate-spin" /> : <Rocket className="w-5 h-5" />}
-        {submitting ? 'Uploading to IPFS and registering on-chain…' : 'Create Event'}
+        {submitting ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Rocket className="w-4 h-4" aria-hidden="true" />}
+        {submitting ? 'Uploading to IPFS and registering on-chain...' : 'Deploy Event On-Chain'}
       </button>
     </form>
   );
