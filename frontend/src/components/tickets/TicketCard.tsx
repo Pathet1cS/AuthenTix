@@ -2,8 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
-import { motion } from "framer-motion";
-import { QrCode, MapPin, Calendar, ExternalLink, Sparkles, Tag, ShieldCheck } from "lucide-react";
+import { QrCode, MapPin, Calendar, ExternalLink, Tag } from "lucide-react";
 import type { TicketView } from "@/lib/views";
 import { formatDateTime, formatEth } from "@/lib/format";
 import { Poster } from "@/components/ui/PageState";
@@ -18,22 +17,22 @@ export function TicketCard({ ticket, onShowQR }: TicketCardProps) {
     switch (status) {
       case "ACTIVE":
         return (
-          <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 backdrop-blur-md shadow-sm">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            ACTIVE PASS
+          <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[2px] font-mono text-[10px] font-semibold uppercase tracking-[0.06em] bg-[#07060c]/90 text-[#4ade80] border border-[#4ade80]/50">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#4ade80]" aria-hidden="true" />
+            Active Pass
           </span>
         );
       case "RESALE":
         return (
-          <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40 backdrop-blur-md shadow-sm">
-            <Tag className="w-3 h-3" />
-            LISTED FOR RESALE ({formatEth(ticket.resalePriceEth)} ETH)
+          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-[2px] font-mono text-[10px] font-semibold uppercase tracking-[0.06em] bg-[#07060c]/90 text-[#fbbf24] border border-[#fbbf24]/50">
+            <Tag className="w-3 h-3" aria-hidden="true" />
+            Listed ({formatEth(ticket.resalePriceEth)} ETH)
           </span>
         );
       case "USED":
         return (
-          <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-rose-500/20 text-rose-400 border border-rose-500/30 backdrop-blur-md opacity-80">
-            USED / EXPIRED
+          <span className="inline-flex items-center px-2 py-1 rounded-[2px] font-mono text-[10px] font-semibold uppercase tracking-[0.06em] bg-[#07060c]/90 text-[#f87171] border border-[#f87171]/45">
+            Used
           </span>
         );
       default:
@@ -44,84 +43,62 @@ export function TicketCard({ ticket, onShowQR }: TicketCardProps) {
   const cleanId = encodeURIComponent(ticket.tokenId);
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 20 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true }}
-      whileHover={{ y: -6 }}
-      transition={{ duration: 0.3 }}
-      className="group relative flex flex-col rounded-3xl bg-[#0B0F17] border border-gray-800/80 hover:border-emerald-500/40 transition-all duration-300 overflow-hidden shadow-xl hover:shadow-emerald-950/25"
-    >
-      {/* Metallic Border Glow Effect on Hover */}
-      <div className="absolute inset-0 bg-gradient-to-r from-emerald-500/0 via-cyan-500/10 to-indigo-500/0 opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none" />
-
-      {/* Card Header & Poster */}
-      <div className="relative w-full h-48 overflow-hidden bg-gray-900">
+    <article className="flex flex-col rounded-[2px] bg-[#100e1b] border border-white/14 hover:border-white/30 transition-colors duration-150 overflow-hidden">
+      {/* Poster (16:10) */}
+      <div className="relative w-full aspect-[16/10] overflow-hidden bg-[#0b0915] border-b border-white/14">
         <Poster
           src={ticket.posterUrl}
           alt={ticket.eventTitle}
-          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
+          className="w-full h-full object-cover"
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0B0F17] via-[#0B0F17]/40 to-black/50" />
 
-        {/* NFT Token ID Pill - Metallic Styled Badge */}
-        <div className="absolute top-3 left-3 px-3 py-1 rounded-xl bg-black/80 backdrop-blur-md border border-emerald-500/30 text-emerald-400 text-xs font-mono font-bold flex items-center gap-1.5 shadow-lg">
-          <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-          <span>NFT #{ticket.tokenId}</span>
+        <div className="absolute top-3 left-3 px-2 py-1 rounded-[2px] bg-[#07060c]/90 border border-[#d8f658]/50 text-[#d8f658] font-mono text-[11px] font-semibold">
+          TOKEN #{ticket.tokenId}
         </div>
 
-        {/* Status Badge */}
         <div className="absolute top-3 right-3">{getStatusBadge(ticket.status)}</div>
-
-        {/* Dynamic NFT Hologram Icon Overlay */}
-        <div className="absolute bottom-3 right-3 text-xs text-gray-400/80 flex items-center gap-1 bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-lg border border-white/10">
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-          <span className="font-mono text-[11px]">Dynamic NFT</span>
-        </div>
       </div>
 
       {/* Ticket Body Content */}
-      <div className="flex flex-col flex-1 p-5 space-y-4">
-        {/* Title */}
-        <Link href={`/my-tickets/${cleanId}`} className="block group/title">
-          <h3 className="text-base font-bold text-white group-hover/title:text-emerald-400 transition-colors line-clamp-2 leading-snug">
+      <div className="flex flex-col flex-1 p-5 gap-4">
+        <Link href={`/my-tickets/${cleanId}`} className="block">
+          <h3 className="font-display text-base font-extrabold text-[#f7f6fa] hover:text-[#d8f658] transition-colors line-clamp-2 leading-snug">
             {ticket.eventTitle}
           </h3>
         </Link>
 
-        {/* Event Details */}
-        <div className="space-y-2 text-xs text-gray-400 border-y border-gray-800/60 py-3">
+        <div className="space-y-1.5 font-mono text-xs text-[#d4d2e3] border-y border-white/14 py-3">
           <div className="flex items-center gap-2">
-            <Calendar className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
-            <span className="text-gray-300">{formatDateTime(ticket.eventDate)}</span>
+            <Calendar className="w-3.5 h-3.5 text-[#43cae8] shrink-0" aria-hidden="true" />
+            <span>{formatDateTime(ticket.eventDate)}</span>
           </div>
           <div className="flex items-center gap-2 truncate">
-            <MapPin className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
+            <MapPin className="w-3.5 h-3.5 text-[#9d9bb5] shrink-0" aria-hidden="true" />
             <span className="truncate">{ticket.venue}</span>
           </div>
         </div>
 
-        {/* Action Buttons */}
         <div className="flex items-center gap-2 pt-1 mt-auto">
           {ticket.status === "ACTIVE" && (
             <button
+              type="button"
               onClick={() => onShowQR(ticket)}
-              className="flex-1 py-2.5 px-3 rounded-xl text-xs font-bold bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-black flex items-center justify-center gap-1.5 shadow-md shadow-emerald-500/20 transition-all duration-200 active:scale-[0.98]"
+              className="flex-1 min-h-[44px] px-3 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#d8f658] hover:bg-[#c5e83a] text-[#07060c] inline-flex items-center justify-center gap-1.5 transition-colors"
             >
-              <QrCode className="w-4 h-4" />
-              <span>Show Entry QR</span>
+              <QrCode className="w-4 h-4" aria-hidden="true" />
+              <span>Entry QR</span>
             </button>
           )}
 
           <Link
             href={`/my-tickets/${cleanId}`}
-            className="py-2.5 px-3.5 rounded-xl text-xs font-semibold bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center gap-1 transition-all"
+            className="min-h-[44px] px-3.5 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-[0.06em] bg-[#07060c] text-[#f7f6fa] hover:border-[#d8f658] hover:text-[#d8f658] border border-white/25 inline-flex items-center justify-center gap-1.5 transition-colors"
           >
             <span>Details</span>
-            <ExternalLink className="w-3.5 h-3.5" />
+            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
           </Link>
         </div>
       </div>
-    </motion.div>
+    </article>
   );
 }
