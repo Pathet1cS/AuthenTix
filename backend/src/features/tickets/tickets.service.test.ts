@@ -516,6 +516,54 @@ describe('Ticket Purchase Service', () => {
       expect(await Transaction.countDocuments({ status: 'PENDING_MINT' })).toBe(0);
     });
 
+    it('restores remainingQuota and active status when mintTicketOnChain fails', async () => {
+      const event = await createTestEvent({ remainingQuota: 1, totalCapacity: 10 });
+      const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
+      (blockchainService.mintTicketOnChain as jest.Mock).mockRejectedValueOnce(new Error('Relayer out of gas'));
+
+      await expect(purchaseTicketService(buyerWallet, event._id.toString(), PAY)).rejects.toMatchObject({
+        statusCode: 500,
+      });
+
+      const updated = await Event.findById(event._id);
+      expect(updated?.remainingQuota).toBe(1);
+      expect(updated?.status).toBe('active');
+      consoleSpy.mockRestore();
+    });
+
+    it('succeeds on a free event when the listener already indexed the mint transaction', async () => {
+      const event = await createTestEvent({ ticketPrice: 0, maxResalePrice: 0 });
+      await Transaction.create({
+        txHash: '0xmintSuccessHash',
+        type: 'mint',
+        tokenId: '101',
+        fromWallet: ethers.ZeroAddress,
+        toWallet: buyerWallet,
+        price: 0,
+        timestamp: new Date(),
+        status: 'SUCCESS',
+      });
+      (blockchainService.mintTicketOnChain as jest.Mock).mockResolvedValueOnce(mintOk);
+
+      const result = await purchaseTicketService(buyerWallet, event._id.toString());
+
+      expect(result).toEqual({ tokenId: '101', txHash: '0xmintSuccessHash' });
+      expect(await Transaction.countDocuments({ status: 'PENDING_MINT' })).toBe(0);
+    });
+
+    it('verifies payment for sub-micro ETH prices without scientific-notation crash', async () => {
+      const event = await createTestEvent({ ticketPrice: 0.0000001, maxResalePrice: 0.0000002 });
+      (blockchainService.mintTicketOnChain as jest.Mock).mockResolvedValueOnce(mintOk);
+
+      await purchaseTicketService(buyerWallet, event._id.toString(), PAY);
+
+      expect(blockchainService.verifyPaymentOnChain).toHaveBeenCalledWith(
+        expect.objectContaining({
+          minValueWei: ethers.parseEther('0.0000001'),
+        }),
+      );
+    });
+
     it('minted but claim not settled alerts as minted-unsettled', async () => {
       const event = await createTestEvent();
       (blockchainService.mintTicketOnChain as jest.Mock).mockResolvedValue(mintOk);
@@ -1013,6 +1061,7 @@ describe('Ticket Purchase Service', () => {
 
   describe('verifyTicketService', () => {
     const holderWallet = '0x4444444444444444444444444444444444444444';
+    const adminScanner = { userId: 'admin-user-id', role: 'admin' as const };
 
     function buildPayload(overrides: Partial<VerifyTicketPayload> = {}): VerifyTicketPayload {
       return {
@@ -1049,7 +1098,7 @@ describe('Ticket Purchase Service', () => {
       await createTestTicket();
       const payload = buildPayload({ expiresAt: Math.floor((Date.now() - 1000) / 1000) });
 
-      await expect(verifyTicketService(payload)).rejects.toMatchObject({
+      await expect(verifyTicketService(payload, adminScanner)).rejects.toMatchObject({
         message: 'QR code has expired',
         statusCode: 401,
       });
@@ -1059,7 +1108,7 @@ describe('Ticket Purchase Service', () => {
       await createTestTicket();
       const payload = buildPayload({ expiresAt: Math.floor((Date.now() + 60_000) / 1000) });
 
-      await expect(verifyTicketService(payload)).rejects.toMatchObject({
+      await expect(verifyTicketService(payload, adminScanner)).rejects.toMatchObject({
         message: 'Invalid QR code timestamp',
         statusCode: 401,
       });
@@ -1071,7 +1120,7 @@ describe('Ticket Purchase Service', () => {
         Object.assign(new Error('Nonce has already been used'), { statusCode: 401 }),
       );
 
-      await expect(verifyTicketService(buildPayload())).rejects.toMatchObject({
+      await expect(verifyTicketService(buildPayload(), adminScanner)).rejects.toMatchObject({
         message: 'Nonce has already been used',
       });
     });
@@ -1080,14 +1129,14 @@ describe('Ticket Purchase Service', () => {
       await createTestTicket();
       (verifyWalletSignature as jest.Mock).mockResolvedValue(false);
 
-      await expect(verifyTicketService(buildPayload())).rejects.toMatchObject({
+      await expect(verifyTicketService(buildPayload(), adminScanner)).rejects.toMatchObject({
         message: 'Invalid signature',
         statusCode: 401,
       });
     });
 
     it('should return 404 when the ticket does not exist', async () => {
-      await expect(verifyTicketService(buildPayload({ tokenId: 'missing' }))).rejects.toMatchObject({
+      await expect(verifyTicketService(buildPayload({ tokenId: 'missing' }), adminScanner)).rejects.toMatchObject({
         message: 'Ticket not found',
         statusCode: 404,
       });
@@ -1096,7 +1145,7 @@ describe('Ticket Purchase Service', () => {
     it('should return 409 when the ticket is already used (fast path)', async () => {
       await createTestTicket({ isUsed: true, usedAt: new Date() });
 
-      await expect(verifyTicketService(buildPayload())).rejects.toMatchObject({
+      await expect(verifyTicketService(buildPayload(), adminScanner)).rejects.toMatchObject({
         statusCode: 409,
       });
       expect(blockchainService.ownerOfOnChain).not.toHaveBeenCalled();
@@ -1106,7 +1155,7 @@ describe('Ticket Purchase Service', () => {
       await createTestTicket();
       jest.spyOn(Ticket, 'findOneAndUpdate').mockResolvedValueOnce(null as any);
 
-      await expect(verifyTicketService(buildPayload())).rejects.toMatchObject({
+      await expect(verifyTicketService(buildPayload(), adminScanner)).rejects.toMatchObject({
         statusCode: 409,
       });
       expect(blockchainService.ownerOfOnChain).not.toHaveBeenCalled();
@@ -1118,7 +1167,7 @@ describe('Ticket Purchase Service', () => {
         '0x9999999999999999999999999999999999999999',
       );
 
-      await expect(verifyTicketService(buildPayload())).rejects.toMatchObject({
+      await expect(verifyTicketService(buildPayload(), adminScanner)).rejects.toMatchObject({
         message: 'On-chain owner does not match ticket holder',
         statusCode: 403,
       });
@@ -1132,7 +1181,7 @@ describe('Ticket Purchase Service', () => {
       await createTestTicket();
       (blockchainService.markUsedOnChain as jest.Mock).mockRejectedValue(new Error('RPC unavailable'));
 
-      await expect(verifyTicketService(buildPayload())).rejects.toMatchObject({
+      await expect(verifyTicketService(buildPayload(), adminScanner)).rejects.toMatchObject({
         message: 'Failed to record redemption on-chain after retries',
         statusCode: 502,
       });
@@ -1154,7 +1203,7 @@ describe('Ticket Purchase Service', () => {
         alreadyUsed: false,
       });
 
-      const result = await verifyTicketService(buildPayload());
+      const result = await verifyTicketService(buildPayload(), adminScanner);
 
       expect(result.tokenId).toBe('900');
       expect(result.isUsed).toBe(true);
@@ -1178,7 +1227,7 @@ describe('Ticket Purchase Service', () => {
         alreadyUsed: true,
       });
 
-      await expect(verifyTicketService(buildPayload())).rejects.toMatchObject({
+      await expect(verifyTicketService(buildPayload(), adminScanner)).rejects.toMatchObject({
         statusCode: 409,
         message: 'Ticket has already been used',
       });
@@ -1192,7 +1241,7 @@ describe('Ticket Purchase Service', () => {
       const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
       (blockchainService.markUsedOnChain as jest.Mock).mockRejectedValue(new TxOutcomeUnknownError('0xredeemSent'));
 
-      await expect(verifyTicketService(buildPayload())).rejects.toMatchObject({ statusCode: 502 });
+      await expect(verifyTicketService(buildPayload(), adminScanner)).rejects.toMatchObject({ statusCode: 502 });
 
       expect(blockchainService.markUsedOnChain).toHaveBeenCalledTimes(1);
       expect((await Ticket.findOne({ tokenId: '900' }))?.isUsed).toBe(true);
@@ -1217,7 +1266,7 @@ describe('Ticket Purchase Service', () => {
         alreadyUsed: false,
       });
 
-      await expect(verifyTicketService(buildPayload())).resolves.toMatchObject({ isUsed: true });
+      await expect(verifyTicketService(buildPayload(), adminScanner)).resolves.toMatchObject({ isUsed: true });
       expect((await Ticket.findOne({ tokenId: '900' }))?.isUsed).toBe(true);
     });
   });
