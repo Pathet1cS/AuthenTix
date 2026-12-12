@@ -89,9 +89,12 @@ export async function handleTicketMinted(
     { upsert: true },
   );
 
-  // Decrement event remaining quota
+  // Recompute remaining quota from minted tickets so API + listener never double-decrement.
+  const mintedCount = await Ticket.countDocuments({ eventId: eventDoc._id });
+  const remainingQuota = Math.max(0, eventDoc.totalCapacity - mintedCount);
   await Event.findByIdAndUpdate(eventDoc._id, {
-    $inc: { remainingQuota: -1 },
+    remainingQuota,
+    ...(remainingQuota === 0 && eventDoc.status === 'active' ? { status: 'soldout' } : {}),
   });
 
   console.log(

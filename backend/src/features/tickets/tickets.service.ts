@@ -9,6 +9,7 @@ import { verifyWalletSignature } from '@/shared/utils/signature';
 import { createError } from '@/shared/utils/appError';
 import { isDuplicateKeyError } from '@/shared/utils/mongoErrors';
 import { toIpfsUri } from '@/shared/utils/ipfsUri';
+import { ethToWei } from '@/shared/utils/eth';
 import { VerifyTicketPayload, serializeQrPayload } from './tickets.validation';
 import { ethers } from 'ethers';
 
@@ -135,7 +136,7 @@ export async function purchaseTicketService(
       txHash: paymentHash,
       fromWallet: normalizedWallet,
       toWallet: organizer.walletAddress.toLowerCase(),
-      minValueWei: ethers.parseEther(event.ticketPrice.toString()),
+      minValueWei: ethToWei(event.ticketPrice),
     });
 
     // Claim the payment before touching quota or the relayer, so one payment
@@ -270,16 +271,21 @@ export async function purchaseTicketService(
         await settleClaim();
       }
     } else {
-      await Transaction.create({
-        txHash: mintResult.txHash,
-        type: 'mint',
-        tokenId: mintResult.tokenId,
-        fromWallet: ethers.ZeroAddress,
-        toWallet: normalizedWallet,
-        price: event.ticketPrice,
-        timestamp: new Date(),
-        status: 'SUCCESS',
-      });
+      try {
+        await Transaction.create({
+          txHash: mintResult.txHash,
+          type: 'mint',
+          tokenId: mintResult.tokenId,
+          fromWallet: ethers.ZeroAddress,
+          toWallet: normalizedWallet,
+          price: event.ticketPrice,
+          timestamp: new Date(),
+          status: 'SUCCESS',
+        });
+      } catch (error) {
+        // The event listener already indexed this mint.
+        if (!isDuplicateKeyError(error)) throw error;
+      }
     }
 
     return {
@@ -343,9 +349,18 @@ export async function purchaseTicketService(
     if (paymentHash) {
       // The claim row already records this purchase as PENDING_MINT.
       alertPaidNotMinted(error);
+      await releaseSeat(event._id).catch((dbError) =>
+        console.error('[ADMIN_ALERT_PAID_NOT_MINTED] Could not release the seat:', dbError),
+      );
       throw createError(
         'Minting failed after retries. Transaction queued as PENDING_MINT for recovery.',
         500,
+      );
+    }
+
+    if (!minted) {
+      await releaseSeat(event._id).catch((dbError) =>
+        console.error('[ADMIN_ALERT_MINT_FAILED] Could not release the seat:', dbError),
       );
     }
 
@@ -510,7 +525,7 @@ export async function createResaleListingService(
     throw createError('Event sale deadline has passed', 400);
   }
 
-  const expectedPriceWei = ethers.parseEther(data.price.toString());
+  const expectedPriceWei = ethToWei(data.price);
   await blockchainService.verifyListingCreatedOnChain({
     txHash: data.txHash,
     tokenId: data.tokenId,
@@ -742,8 +757,14 @@ export interface VerifyTicketResult {
   txHash: string;
 }
 
+export interface VerifyScanner {
+  userId: string;
+  role: 'buyer' | 'organizer' | 'admin';
+}
+
 export async function verifyTicketService(
   payload: VerifyTicketPayload,
+  scanner: VerifyScanner,
 ): Promise<VerifyTicketResult> {
   const normalizedWallet = payload.walletAddress.trim().toLowerCase();
   const nowMs = Date.now();
@@ -778,6 +799,12 @@ export async function verifyTicketService(
   if (!ticket) {
     throw createError('Ticket not found', 404);
   }
+  if (scanner.role !== 'admin') {
+    const event = await Event.findById(ticket.eventId).select('organizerId').lean();
+    if (!event || event.organizerId.toString() !== scanner.userId) {
+      throw createError('You do not have permission to verify tickets for this event', 403);
+    }
+  }
   if (ticket.isUsed) {
     throw createError('Ticket has already been used', 409);
   }
@@ -786,7 +813,13 @@ export async function verifyTicketService(
   // the same ticket can't both reach the relayer.
   const lockedTicket = await Ticket.findOneAndUpdate(
     { tokenId: payload.tokenId, isUsed: false },
-    { isUsed: true, usedAt: new Date() },
+    {
+      isUsed: true,
+      usedAt: new Date(),
+      isListed: false,
+      resalePrice: null,
+      listingTxHash: '',
+    },
     { new: true },
   );
   if (!lockedTicket) {
@@ -796,7 +829,13 @@ export async function verifyTicketService(
   const rollbackLock = () =>
     Ticket.findOneAndUpdate(
       { tokenId: payload.tokenId },
-      { isUsed: false, usedAt: null },
+      {
+        isUsed: false,
+        usedAt: null,
+        isListed: ticket.isListed,
+        resalePrice: ticket.resalePrice,
+        listingTxHash: ticket.listingTxHash,
+      },
     );
 
   let onChainOwner: string;

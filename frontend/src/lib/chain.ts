@@ -4,6 +4,7 @@
 import { getContract, prepareContractCall, prepareTransaction, sendAndConfirmTransaction, toWei } from 'thirdweb';
 import type { Account } from 'thirdweb/wallets';
 import { chain, client } from './thirdweb';
+import { ethToDecimalString } from './format';
 
 export const CONTRACT_ADDRESS = process.env.NEXT_PUBLIC_CONTRACT_ADDRESS ?? '';
 
@@ -14,8 +15,8 @@ function ticketContract() {
   return getContract({ client, chain, address: CONTRACT_ADDRESS });
 }
 
-// Decimal string, not float maths, so 0.1 ETH is exactly 10^17 wei.
-const wei = (eth: number) => toWei(String(eth));
+// Fixed decimal string, not String(eth), so tiny values like 1e-7 convert cleanly.
+const wei = (eth: number) => toWei(ethToDecimalString(eth));
 
 async function sendAndCheck(
   account: Account,
