@@ -8,6 +8,7 @@ import { createError } from '@/shared/utils/appError';
 import { getNextSequence } from '@/shared/models/counter.model';
 import { blockchainService } from '@/shared/services/blockchain.service';
 import { isTxOutcomeUnknown } from '@/shared/services/txOutcome';
+import { ethToWei } from '@/shared/utils/eth';
 
 export interface CreateEventServiceParams {
   organizerId: string;
@@ -74,7 +75,7 @@ export async function createEventService(params: CreateEventServiceParams): Prom
   });
 
   const onChainEventId = await getNextSequence('onChainEventId');
-  const maxResalePriceInWei = ethers.parseEther(params.maxResalePrice.toString());
+  const maxResalePriceInWei = ethToWei(params.maxResalePrice);
   const saleDeadlineTimestamp = Math.floor(new Date(params.saleDeadline).getTime() / 1000);
 
   // If registration fails the event stays `draft`. The relayer already retries the
@@ -137,7 +138,8 @@ export async function getEventsService(query: GetEventsServiceQuery): Promise<Pa
   }
 
   if (query.search) {
-    const regex = new RegExp(query.search, 'i');
+    const escaped = query.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, 'i');
     filter.$or = [{ name: regex }, { description: regex }, { location: regex }];
   }
 
