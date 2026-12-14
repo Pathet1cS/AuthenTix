@@ -32,7 +32,10 @@ import { serializeQrPayload } from './tickets.validation';
 import mongoose from 'mongoose';
 
 describe('POST /api/tickets/verify', () => {
+  let organizerId: mongoose.Types.ObjectId;
   let organizerToken: string;
+  let otherOrganizerToken: string;
+  let adminToken: string;
   let buyerToken: string;
   const holderWallet = Wallet.createRandom();
 
@@ -54,10 +57,35 @@ describe('POST /api/tickets/verify', () => {
       name: 'Test Organizer',
       role: 'organizer',
     });
+    organizerId = organizer._id as mongoose.Types.ObjectId;
     organizerToken = signToken({
       sub: organizer._id.toString(),
       walletAddress: organizer.walletAddress,
       role: 'organizer',
+    });
+
+    const otherOrganizer = await User.create({
+      walletAddress: '0x3333333333333333333333333333333333333333',
+      email: 'other-organizer@test.com',
+      name: 'Other Organizer',
+      role: 'organizer',
+    });
+    otherOrganizerToken = signToken({
+      sub: otherOrganizer._id.toString(),
+      walletAddress: otherOrganizer.walletAddress,
+      role: 'organizer',
+    });
+
+    const admin = await User.create({
+      walletAddress: '0x4444444444444444444444444444444444444444',
+      email: 'admin@test.com',
+      name: 'Test Admin',
+      role: 'admin',
+    });
+    adminToken = signToken({
+      sub: admin._id.toString(),
+      walletAddress: admin.walletAddress,
+      role: 'admin',
     });
 
     const buyer = await User.create({
@@ -75,7 +103,7 @@ describe('POST /api/tickets/verify', () => {
 
   async function createTestTicket(tokenId: string, overrides = {}) {
     const event = await Event.create({
-      organizerId: new mongoose.Types.ObjectId(),
+      organizerId,
       name: 'Gate Test Fest',
       description: 'A concert to scan tickets at',
       location: 'Jakarta',
@@ -233,5 +261,67 @@ describe('POST /api/tickets/verify', () => {
       .send({ ...payload, signature: forgedSignature });
 
     expect(res.status).toBe(401);
+  });
+
+  it('should return 403 when a different organizer tries to verify a ticket for an event they do not own', async () => {
+    await createTestTicket('900');
+
+    const res = await request(app)
+      .post('/api/tickets/verify')
+      .set('Authorization', `Bearer ${otherOrganizerToken}`)
+      .send(await buildSignedPayload());
+
+    expect(res.status).toBe(403);
+    const ticket = await Ticket.findOne({ tokenId: '900' });
+    expect(ticket?.isUsed).toBe(false);
+    expect(blockchainService.markUsedOnChain).not.toHaveBeenCalled();
+  });
+
+  it('should allow an admin to verify a ticket for any organizer event', async () => {
+    await createTestTicket('900');
+    (blockchainService.ownerOfOnChain as jest.Mock).mockResolvedValue(
+      holderWallet.address.toLowerCase(),
+    );
+    (blockchainService.markUsedOnChain as jest.Mock).mockResolvedValue({
+      txHash: '0xadminredeem',
+      blockNumber: 556,
+      alreadyUsed: false,
+    });
+
+    const res = await request(app)
+      .post('/api/tickets/verify')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send(await buildSignedPayload());
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.isUsed).toBe(true);
+  });
+
+  it('should clear an active resale listing when a listed ticket is redeemed', async () => {
+    await createTestTicket('900', {
+      isListed: true,
+      resalePrice: 0.06,
+      listingTxHash: '0x' + 'c'.repeat(64),
+    });
+    (blockchainService.ownerOfOnChain as jest.Mock).mockResolvedValue(
+      holderWallet.address.toLowerCase(),
+    );
+    (blockchainService.markUsedOnChain as jest.Mock).mockResolvedValue({
+      txHash: '0xredeemlisted',
+      blockNumber: 557,
+      alreadyUsed: false,
+    });
+
+    const res = await request(app)
+      .post('/api/tickets/verify')
+      .set('Authorization', `Bearer ${organizerToken}`)
+      .send(await buildSignedPayload());
+
+    expect(res.status).toBe(200);
+    const ticket = await Ticket.findOne({ tokenId: '900' });
+    expect(ticket?.isUsed).toBe(true);
+    expect(ticket?.isListed).toBe(false);
+    expect(ticket?.resalePrice).toBeNull();
+    expect(ticket?.listingTxHash).toBe('');
   });
 });

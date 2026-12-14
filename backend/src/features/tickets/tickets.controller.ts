@@ -192,7 +192,11 @@ export async function verifyTicketController(
       throw createError(parsed.error.errors[0]?.message || 'Invalid request body', 400);
     }
 
-    const result = await verifyTicketService(parsed.data);
+    if (!req.user) {
+      throw createError('Missing authentication token', 401);
+    }
+
+    const result = await verifyTicketService(parsed.data, req.user);
     sendSuccess(res, result, 200);
   } catch (error) {
     next(error);

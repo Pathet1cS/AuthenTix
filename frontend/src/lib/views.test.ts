@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resalePriceError, toEventView, toTicketView } from './views.ts';
-import { eventPhase, formatEth, ipfsToHttp, isRealTxHash, shortAddress, ticketState } from './format.ts';
+import { ethToDecimalString, eventPhase, formatEth, ipfsToHttp, isRealTxHash, shortAddress, ticketState } from './format.ts';
 import { classifyVerifyError } from './scan.ts';
 import type { ApiEvent, ApiTicket } from './api/types.ts';
 
@@ -85,6 +85,9 @@ test('resalePriceError enforces positive price and the cap', () => {
 test('format helpers', () => {
   assert.equal(formatEth(0.1 + 0.2), '0.3');
   assert.equal(formatEth(null), '0');
+  assert.equal(ethToDecimalString(0.0000001), '0.0000001');
+  assert.equal(ethToDecimalString(0.1), '0.1');
+  assert.equal(ethToDecimalString(0), '0');
   assert.equal(ipfsToHttp('ipfs://QmX', 'https://gw/ipfs/'), 'https://gw/ipfs/QmX');
   assert.equal(ipfsToHttp('https://x/y.png'), 'https://x/y.png');
   assert.equal(ipfsToHttp(''), '');

@@ -43,7 +43,7 @@ export const getEventsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(10),
   status: z.enum(['active', 'soldout', 'ended', 'all']).default('active'),
-  search: z.string().optional(),
+  search: z.string().max(100, 'Search query must be at most 100 characters').optional(),
 });
 
 export const getEventParamsSchema = z.object({

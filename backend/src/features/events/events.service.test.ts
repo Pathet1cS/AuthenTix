@@ -230,6 +230,28 @@ describe('events.service', () => {
       expect(saved?.onChainEventId).toEqual(expect.any(Number));
       consoleSpy.mockRestore();
     });
+
+    it('handles sub-micro ETH maxResalePrice without scientific-notation crash', async () => {
+      const organizerId = new mongoose.Types.ObjectId().toString();
+      await createEventService({
+        organizerId,
+        name: 'Micro Price Event',
+        description: 'Testing tiny ETH price formatting',
+        location: 'Jakarta',
+        eventDate: new Date(Date.now() + 86400000),
+        saleDeadline: new Date(Date.now() + 43200000),
+        ticketPrice: 0.0000001,
+        maxResalePrice: 0.0000002,
+        totalCapacity: 10,
+        posterCID: 'QmMicro',
+      });
+
+      expect(blockchainService.registerEventOnChain).toHaveBeenCalledWith(
+        expect.objectContaining({
+          maxResalePrice: ethers.parseEther('0.0000002'),
+        }),
+      );
+    });
   });
 
   describe('getEventsService', () => {
@@ -323,6 +345,17 @@ describe('events.service', () => {
       expect(resultByLocation.events.length).toBe(1);
       expect(resultByLocation.events[0].name).toBe('Optimism Governance Summit');
       expect(resultByLocation.events[0].location).toBe('Jakarta Convention Center');
+    });
+
+    it('escapes regex special characters in search instead of crashing', async () => {
+      const result = await getEventsService({
+        page: 1,
+        limit: 10,
+        status: 'active',
+        search: '[Optimism(',
+      });
+      expect(result.events).toEqual([]);
+      expect(result.pagination.total).toBe(0);
     });
 
     it('filters by status: soldout', async () => {

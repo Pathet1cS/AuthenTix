@@ -89,6 +89,45 @@ describe('handleTicketMinted', () => {
     expect(updatedEvent?.remainingQuota).toBe(99);
   });
 
+  it('does not double-decrement remainingQuota when the API already decremented it', async () => {
+    const eventDoc = await Event.create({
+      organizerId: new mongoose.Types.ObjectId(),
+      onChainEventId: 1,
+      name: 'Test Event',
+      description: 'Test Description',
+      location: 'Jakarta',
+      eventDate: new Date('2026-12-01'),
+      ticketPrice: 0.05,
+      maxResalePrice: 0.075,
+      saleDeadline: new Date('2026-11-30'),
+      totalCapacity: 100,
+      // Simulate the purchase API already decrementing quota before minting
+      remainingQuota: 99,
+      posterCID: 'ipfs://test',
+      status: 'active',
+    });
+
+    await handleTicketMinted(
+      {
+        eventName: 'TicketMinted',
+        args: {
+          tokenId: 1n,
+          eventId: 1n,
+          owner: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
+          tokenURI: 'ipfs://token1',
+        },
+        blockNumber: 1000,
+        blockHash: '0xabc',
+        transactionHash: '0x123',
+        logIndex: 0,
+      },
+      mockProvider,
+    );
+
+    const updatedEvent = await Event.findById(eventDoc._id);
+    expect(updatedEvent?.remainingQuota).toBe(99);
+  });
+
   it('settles an unconfirmed PENDING_MINT row and keeps its price and payment link', async () => {
     const eventDoc = await Event.create({
       organizerId: new mongoose.Types.ObjectId(),

@@ -24,6 +24,12 @@ export function formatEth(value: number | null | undefined): string {
   return String(Number(value.toFixed(6)));
 }
 
+/** Fixed decimal string for wei conversion so tiny ETH values (e.g. 1e-7) never use scientific notation. */
+export function ethToDecimalString(eth: number): string {
+  const str = String(eth);
+  return /e/i.test(str) ? eth.toFixed(18).replace(/\.?0+$/, '') || '0' : str;
+}
+
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return '';
   const d = new Date(iso);
