@@ -1,10 +1,9 @@
 'use client';
 
 import React, { forwardRef } from 'react';
-import { motion, HTMLMotionProps } from 'framer-motion';
 import { cn } from '@/lib/utils';
 
-export interface CardProps extends HTMLMotionProps<'div'> {
+export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
   hoverable?: boolean;
   glow?: boolean;
   className?: string;
@@ -14,19 +13,18 @@ export interface CardProps extends HTMLMotionProps<'div'> {
 export const Card = forwardRef<HTMLDivElement, CardProps>(
   ({ hoverable = false, glow = false, className, children, ...props }, ref) => {
     return (
-      <motion.div
+      <div
         ref={ref}
-        whileHover={hoverable ? { y: -4, transition: { duration: 0.2 } } : undefined}
         className={cn(
-          'rounded-2xl p-6 transition-all duration-300 relative overflow-hidden',
-          hoverable ? 'glass-card-hover cursor-pointer' : 'glass-card',
-          glow && 'shadow-[0_0_25px_rgba(16,185,129,0.15)] border-emerald-500/30',
+          'rounded-[2px] p-6 relative overflow-hidden bg-[#100e1b] border border-white/14 transition-colors duration-150',
+          hoverable && 'hover:border-white/30 hover:bg-[#171426]',
+          glow && 'border-[#d8f658]/50',
           className
         )}
         {...props}
       >
         {children}
-      </motion.div>
+      </div>
     );
   }
 );
@@ -46,7 +44,7 @@ export const CardTitle = forwardRef<HTMLHeadingElement, React.HTMLAttributes<HTM
   ({ className, children, ...props }, ref) => (
     <h3
       ref={ref}
-      className={cn('text-xl font-bold tracking-tight text-white font-sans', className)}
+      className={cn('text-lg font-display font-extrabold tracking-tight text-[#f7f6fa]', className)}
       {...props}
     >
       {children}
@@ -59,7 +57,7 @@ export const CardDescription = forwardRef<
   HTMLParagraphElement,
   React.HTMLAttributes<HTMLParagraphElement>
 >(({ className, children, ...props }, ref) => (
-  <p ref={ref} className={cn('text-sm text-gray-400 font-normal leading-relaxed', className)} {...props}>
+  <p ref={ref} className={cn('text-sm text-[#d4d2e3] font-normal leading-relaxed', className)} {...props}>
     {children}
   </p>
 ));
@@ -78,7 +76,7 @@ export const CardFooter = forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDi
   ({ className, children, ...props }, ref) => (
     <div
       ref={ref}
-      className={cn('flex items-center justify-between mt-6 pt-4 border-t border-gray-800/80', className)}
+      className={cn('flex items-center justify-between mt-6 pt-4 border-t border-white/14', className)}
       {...props}
     >
       {children}

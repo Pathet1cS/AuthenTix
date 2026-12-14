@@ -1,23 +1,32 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { DM_Sans, IBM_Plex_Mono, Syne } from "next/font/google";
 import "./globals.css";
 import { Navbar } from "@/components/layout/Navbar";
 import { Footer } from "@/components/layout/Footer";
 import { AuthProvider } from "@/components/auth/AuthProvider";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const syne = Syne({
+  variable: "--font-syne",
   subsets: ["latin"],
+  weight: ["700", "800"],
 });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
+const dmSans = DM_Sans({
+  variable: "--font-dm-sans",
   subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+});
+
+const ibmPlexMono = IBM_Plex_Mono({
+  variable: "--font-ibm-plex-mono",
+  subsets: ["latin"],
+  weight: ["500", "600"],
 });
 
 export const metadata: Metadata = {
-  title: "AuthenTix - Decentralized Web3 E-Ticketing",
-  description: "Blockchain-powered NFT Event Ticketing Platform with Anti-Scalping Smart Contracts & Dynamic Verification",
+  title: "AuthenTix | On-Chain Live Event Ticketing",
+  description:
+    "ERC-721 event tickets with organizer-enforced resale price caps and 30-second wallet-signed rotating entry QR codes.",
 };
 
 export default function RootLayout({
@@ -28,9 +37,9 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} dark antialiased`}
+      className={`${syne.variable} ${dmSans.variable} ${ibmPlexMono.variable} dark antialiased`}
     >
-      <body className="min-h-screen bg-[#07090E] bg-[radial-gradient(ellipse_80%_80%_at_50%_-20%,rgba(16,185,129,0.12),rgba(6,182,212,0.05)_50%,rgba(255,255,255,0))] text-gray-100 flex flex-col selection:bg-emerald-500/30 selection:text-emerald-300">
+      <body className="min-h-screen text-[#f7f6fa] flex flex-col selection:bg-[#d8f658] selection:text-[#07060c]">
         <AuthProvider>
           <Navbar />
           <main className="flex-1">{children}</main>
