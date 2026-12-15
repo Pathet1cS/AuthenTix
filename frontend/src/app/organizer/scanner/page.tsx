@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import jsQR from 'jsqr';
 import {
   ArrowLeft,
@@ -20,11 +21,12 @@ import {
 import { Badge } from '@/components/ui/Badge';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { LoadingState, RoleRequired, SignInRequired } from '@/components/ui/PageState';
-import { verifyTicket } from '@/lib/api/endpoints';
+import { getOrganizerAnalytics, verifyTicket } from '@/lib/api/endpoints';
 import { ApiError } from '@/lib/api/client';
 import { parseQrPayload } from '@/lib/qr';
 import { classifyVerifyError, type ScanOutcome } from '@/lib/scan';
 import { shortAddress } from '@/lib/format';
+import { useApiData } from '@/lib/useApiData';
 
 interface ScanLog {
   id: number;
@@ -80,8 +82,69 @@ export default function TicketScannerPage() {
   }
   return (
     <Shell>
-      <Scanner token={session.token} />
+      <Suspense fallback={<LoadingState label="Loading..." />}>
+        <EventBoundScanner token={session.token} />
+      </Suspense>
     </Shell>
+  );
+}
+
+// The scanner is bound to one event: tickets of any other event are rejected
+// by the backend. The event comes from ?event=<id> (dashboard "Scan" button)
+// or from the picker below.
+function EventBoundScanner({ token }: { token: string }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const eventId = useSearchParams().get('event');
+  const { data, error, loading } = useApiData((signal) => getOrganizerAnalytics(token, signal), [token], true);
+
+  const select = (id: string | null) => {
+    router.replace(id ? `${pathname}?event=${encodeURIComponent(id)}` : pathname);
+  };
+
+  if (loading) return <LoadingState label="Loading your events..." />;
+  const events = data?.events ?? [];
+  const selected = eventId ? events.find((e) => e.id === eventId) : undefined;
+
+  if (!selected) {
+    return (
+      <div className="board-panel p-5 space-y-3">
+        <h2 className="font-mono text-xs font-semibold uppercase tracking-[0.08em] text-[#d4d2e3]">
+          Choose the event to scan for
+        </h2>
+        {eventId && <p className="font-mono text-xs text-[#f87171]">That event is not available to this account.</p>}
+        {error && <p className="font-mono text-xs text-[#f87171]">{error}</p>}
+        {events.length === 0 && !error && <p className="font-mono text-xs text-[#9d9bb5]">No events found.</p>}
+        {events.map((evt) => (
+          <button
+            key={evt.id}
+            type="button"
+            onClick={() => select(evt.id)}
+            className="w-full min-h-[44px] px-3 text-left rounded-[2px] bg-[#07060c] border border-white/20 hover:border-[#d8f658] text-sm text-[#f7f6fa]"
+          >
+            {evt.name}
+          </button>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="board-panel p-4 flex items-center justify-between gap-3">
+        <p className="text-sm text-[#f7f6fa]">
+          Scanning for <span className="font-semibold text-[#d8f658]">{selected.name}</span>
+        </p>
+        <button
+          type="button"
+          onClick={() => select(null)}
+          className="font-mono text-xs uppercase tracking-[0.06em] text-[#d4d2e3] hover:text-[#d8f658]"
+        >
+          Change event
+        </button>
+      </div>
+      <Scanner key={selected.id} token={token} eventId={selected.id} />
+    </div>
   );
 }
 
@@ -108,7 +171,7 @@ function Shell({ children }: { children: React.ReactNode }) {
   );
 }
 
-function Scanner({ token }: { token: string }) {
+function Scanner({ token, eventId }: { token: string; eventId: string }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -152,7 +215,7 @@ function Scanner({ token }: { token: string }) {
         log = { id: Date.now(), tokenId: '?', wallet: '', time, outcome: 'invalid', message: 'Not an AuthenTix entry QR' };
       } else {
         try {
-          const res = await verifyTicket(token, payload);
+          const res = await verifyTicket(token, payload, eventId);
           log = {
             id: Date.now(),
             tokenId: res.tokenId,
@@ -179,7 +242,7 @@ function Scanner({ token }: { token: string }) {
       setVerifying(false);
       busyRef.current = false;
     },
-    [token, muted]
+    [token, eventId, muted]
   );
 
   useEffect(() => {

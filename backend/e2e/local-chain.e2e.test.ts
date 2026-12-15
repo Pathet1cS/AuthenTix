@@ -148,7 +148,8 @@ describe('local chain end-to-end', () => {
   });
 
   it('resale: listing + buy are verified on-chain and mirrored in Mongo', async () => {
-    const tokenId = (await Ticket.findOne({}))!.tokenId;
+    const scannedTicket = (await Ticket.findOne({}))!;
+    const tokenId = scannedTicket.tokenId;
     const price = ethers.parseEther('0.015');
     const listTx = await (contract.connect(wallets.buyer1) as ethers.Contract).createListing(tokenId, price);
     await listTx.wait();
@@ -179,7 +180,7 @@ describe('local chain end-to-end', () => {
       expiresAt: Math.floor(Date.now() / 1000) + 20,
     };
     const signature = await wallets.buyer2.signMessage(serializeQrPayload(payload as any));
-    const res = await request(app).post('/api/tickets/verify').set(auth('organizer')).send({ ...payload, signature });
+    const res = await request(app).post('/api/tickets/verify').set(auth('organizer')).send({ ...payload, signature, eventId: scannedTicket.eventId.toString() });
     expect(res.status).toBe(200);
     expect(await contract.isTicketUsed(tokenId)).toBe(true);
     expect((await Ticket.findOne({ tokenId }))!.isUsed).toBe(true);

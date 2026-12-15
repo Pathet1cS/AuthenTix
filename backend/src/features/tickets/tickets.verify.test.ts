@@ -38,6 +38,7 @@ describe('POST /api/tickets/verify', () => {
   let adminToken: string;
   let buyerToken: string;
   const holderWallet = Wallet.createRandom();
+  let currentEventId = '';
 
   beforeAll(async () => {
     await setupTestDb();
@@ -119,6 +120,7 @@ describe('POST /api/tickets/verify', () => {
       status: 'active',
     });
 
+    currentEventId = event._id.toString();
     return Ticket.create({
       tokenId,
       eventId: event._id,
@@ -142,7 +144,8 @@ describe('POST /api/tickets/verify', () => {
     const signature = await holderWallet.signMessage(
       serializeQrPayload(payload as any),
     );
-    return { ...payload, signature };
+    // eventId is the scanner's chosen event; it is not part of the signed QR.
+    return { ...payload, signature, eventId: currentEventId };
   }
 
   it('should return 401 when unauthenticated', async () => {
@@ -295,6 +298,46 @@ describe('POST /api/tickets/verify', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.data.isUsed).toBe(true);
+  });
+
+  it('should return 403 when the ticket belongs to a different event than the scanner selected', async () => {
+    await createTestTicket('900');
+    const body = await buildSignedPayload();
+
+    const res = await request(app)
+      .post('/api/tickets/verify')
+      .set('Authorization', `Bearer ${organizerToken}`)
+      .send({ ...body, eventId: new mongoose.Types.ObjectId().toString() });
+
+    expect(res.status).toBe(403);
+    const ticket = await Ticket.findOne({ tokenId: '900' });
+    expect(ticket?.isUsed).toBe(false);
+    expect(blockchainService.markUsedOnChain).not.toHaveBeenCalled();
+  });
+
+  it('should return 403 when an admin scans a ticket of an event other than the selected one', async () => {
+    await createTestTicket('900');
+    const body = await buildSignedPayload();
+
+    const res = await request(app)
+      .post('/api/tickets/verify')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ ...body, eventId: new mongoose.Types.ObjectId().toString() });
+
+    expect(res.status).toBe(403);
+    expect(blockchainService.markUsedOnChain).not.toHaveBeenCalled();
+  });
+
+  it('should return 400 when eventId is missing', async () => {
+    await createTestTicket('900');
+    const { eventId: _omit, ...body } = await buildSignedPayload();
+
+    const res = await request(app)
+      .post('/api/tickets/verify')
+      .set('Authorization', `Bearer ${organizerToken}`)
+      .send(body);
+
+    expect(res.status).toBe(400);
   });
 
   it('should clear an active resale listing when a listed ticket is redeemed', async () => {

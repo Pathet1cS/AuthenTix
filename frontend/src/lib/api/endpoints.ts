@@ -78,8 +78,9 @@ export function purchaseTicket(token: Token, body: { eventId: string; paymentTxH
   return apiRequest<PurchaseResult>('/api/tickets/purchase', { method: 'POST', token, body });
 }
 
-export function verifyTicket(token: Token, payload: QrPayload) {
-  return apiRequest<VerifyResult>('/api/tickets/verify', { method: 'POST', token, body: payload });
+/** `eventId` binds the scan to one event; the backend rejects tickets of any other event. */
+export function verifyTicket(token: Token, payload: QrPayload, eventId: string) {
+  return apiRequest<VerifyResult>('/api/tickets/verify', { method: 'POST', token, body: { ...payload, eventId } });
 }
 
 // ---- Resale -------------------------------------------------------------

@@ -799,6 +799,10 @@ export async function verifyTicketService(
   if (!ticket) {
     throw createError('Ticket not found', 404);
   }
+  // The scanner is bound to one event; this applies to admins as well.
+  if (ticket.eventId.toString() !== payload.eventId) {
+    throw createError('This ticket is not valid for the selected event', 403);
+  }
   if (scanner.role !== 'admin') {
     const event = await Event.findById(ticket.eventId).select('organizerId').lean();
     if (!event || event.organizerId.toString() !== scanner.userId) {

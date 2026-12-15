@@ -1062,6 +1062,7 @@ describe('Ticket Purchase Service', () => {
   describe('verifyTicketService', () => {
     const holderWallet = '0x4444444444444444444444444444444444444444';
     const adminScanner = { userId: 'admin-user-id', role: 'admin' as const };
+    let currentEventId = '';
 
     function buildPayload(overrides: Partial<VerifyTicketPayload> = {}): VerifyTicketPayload {
       return {
@@ -1070,12 +1071,14 @@ describe('Ticket Purchase Service', () => {
         nonce: 'qr-nonce-1',
         expiresAt: Math.floor((Date.now() + 10_000) / 1000),
         signature: '0xsig',
+        eventId: currentEventId,
         ...overrides,
       };
     }
 
     async function createTestTicket(overrides = {}) {
       const event = await createTestEvent();
+      currentEventId = event._id.toString();
       return Ticket.create({
         tokenId: '900',
         eventId: event._id,
@@ -1193,6 +1196,16 @@ describe('Ticket Purchase Service', () => {
       const failedTx = await Transaction.findOne({ tokenId: '900', status: 'FAILED' });
       expect(failedTx).toBeTruthy();
       expect(failedTx?.type).toBe('redeem');
+    });
+
+    it('should reject a ticket from a different event than the one the scanner selected, even for an admin', async () => {
+      await createTestTicket();
+      const payload = buildPayload({ eventId: 'a'.repeat(24) });
+
+      await expect(verifyTicketService(payload, adminScanner)).rejects.toMatchObject({ statusCode: 403 });
+      const ticket = await Ticket.findOne({ tokenId: '900' });
+      expect(ticket?.isUsed).toBe(false);
+      expect(blockchainService.markUsedOnChain).not.toHaveBeenCalled();
     });
 
     it('should redeem the ticket, call markUsed on-chain, and log a SUCCESS transaction', async () => {
