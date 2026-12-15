@@ -17,4 +17,4 @@ export const chain = localRpc
     })
   : optimismSepolia;
 
-export const wallets = [inAppWallet({ auth: { options: ['email', 'google'] } })];
+export const wallets = [inAppWallet({ auth: { options: ['email', 'google'] }, hidePrivateKeyExport: true })];

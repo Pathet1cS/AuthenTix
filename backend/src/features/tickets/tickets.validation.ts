@@ -46,6 +46,9 @@ export const verifyTicketSchema = z
       .string()
       .regex(/^0x([a-fA-F0-9]{2})+$/, 'signature must be a 0x-prefixed even-length hex string')
       .max(10000, 'signature must be at most 10000 characters'),
+    // The event the gate scanner is bound to. Not part of the signed QR: it
+    // comes from the scanner, and tickets of any other event are rejected.
+    eventId: z.string().regex(/^[a-fA-F0-9]{24}$/, 'eventId must be a 24-character hex ObjectId'),
   })
   .strict();
 

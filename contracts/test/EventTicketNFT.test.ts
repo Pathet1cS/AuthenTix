@@ -1,5 +1,6 @@
 import { expect } from "chai";
 import { ethers } from "hardhat";
+import { time } from "@nomicfoundation/hardhat-network-helpers";
 import { EventTicketNFT } from "../typechain-types";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 
@@ -211,6 +212,163 @@ describe("EventTicketNFT Smart Contract", function () {
 
       await ticketContract.connect(admin).unpause();
       expect(await ticketContract.paused()).to.be.false;
+    });
+  });
+
+  describe("Separate admin and relayer signers (S14)", function () {
+    beforeEach(async function () {
+      await ticketContract.connect(organizer).createEvent(eventId, maxResalePrice, saleDeadline, totalSupply);
+    });
+
+    it("deploys with distinct admin and relayer accounts holding distinct powers", async function () {
+      const DEFAULT_ADMIN_ROLE = await ticketContract.DEFAULT_ADMIN_ROLE();
+      const MINTER_ROLE = await ticketContract.MINTER_ROLE();
+      expect(admin.address).to.not.equal(minterRelayer.address);
+      expect(await ticketContract.hasRole(DEFAULT_ADMIN_ROLE, minterRelayer.address)).to.be.false;
+      expect(await ticketContract.hasRole(MINTER_ROLE, admin.address)).to.be.false;
+    });
+
+    it("rejects the relayer calling admin-only functions (pause, unpause, grantRole)", async function () {
+      const MINTER_ROLE = await ticketContract.MINTER_ROLE();
+      await expect(ticketContract.connect(minterRelayer).pause())
+        .to.be.revertedWithCustomError(ticketContract, "AccessControlUnauthorizedAccount");
+      await ticketContract.connect(admin).pause();
+      await expect(ticketContract.connect(minterRelayer).unpause())
+        .to.be.revertedWithCustomError(ticketContract, "AccessControlUnauthorizedAccount");
+      await expect(ticketContract.connect(minterRelayer).grantRole(MINTER_ROLE, buyer2.address))
+        .to.be.revertedWithCustomError(ticketContract, "AccessControlUnauthorizedAccount");
+    });
+
+    it("rejects the admin minting tickets because it lacks MINTER_ROLE", async function () {
+      await expect(ticketContract.connect(admin).mintTicket(buyer1.address, eventId, metadataURI))
+        .to.be.revertedWithCustomError(ticketContract, "AccessControlUnauthorizedAccount");
+    });
+
+    it("lets only the admin grant and revoke the relayer's minting power", async function () {
+      const MINTER_ROLE = await ticketContract.MINTER_ROLE();
+      await ticketContract.connect(admin).revokeRole(MINTER_ROLE, minterRelayer.address);
+      await expect(ticketContract.connect(minterRelayer).mintTicket(buyer1.address, eventId, metadataURI))
+        .to.be.revertedWithCustomError(ticketContract, "AccessControlUnauthorizedAccount");
+    });
+  });
+
+  describe("Pause on ticket redemption and resale", function () {
+    beforeEach(async function () {
+      await ticketContract.connect(organizer).createEvent(eventId, maxResalePrice, saleDeadline, totalSupply);
+      await ticketContract.connect(minterRelayer).mintTicket(buyer1.address, eventId, metadataURI);
+    });
+
+    it("reverts markUsed while paused and works again after unpause", async function () {
+      await ticketContract.connect(admin).pause();
+      await expect(ticketContract.connect(minterRelayer).markUsed(1))
+        .to.be.revertedWithCustomError(ticketContract, "EnforcedPause");
+      expect(await ticketContract.isTicketUsed(1)).to.be.false;
+
+      await ticketContract.connect(admin).unpause();
+      await expect(ticketContract.connect(minterRelayer).markUsed(1)).to.emit(ticketContract, "TicketUsed");
+      expect(await ticketContract.isTicketUsed(1)).to.be.true;
+    });
+
+    it("reverts mint, createListing and cancelListing while paused", async function () {
+      await ticketContract.connect(buyer1).createListing(1, ethers.parseEther("0.04"));
+      await ticketContract.connect(admin).pause();
+      await expect(ticketContract.connect(minterRelayer).mintTicket(buyer2.address, eventId, metadataURI))
+        .to.be.revertedWithCustomError(ticketContract, "EnforcedPause");
+      await expect(ticketContract.connect(buyer1).cancelListing(1))
+        .to.be.revertedWithCustomError(ticketContract, "EnforcedPause");
+      await ticketContract.connect(admin).unpause();
+      await ticketContract.connect(buyer1).cancelListing(1);
+      await ticketContract.connect(admin).pause();
+      await expect(ticketContract.connect(buyer1).createListing(1, ethers.parseEther("0.04")))
+        .to.be.revertedWithCustomError(ticketContract, "EnforcedPause");
+    });
+  });
+
+  describe("Listing a checked-in ticket and cancelling listings", function () {
+    beforeEach(async function () {
+      await ticketContract.connect(organizer).createEvent(eventId, maxResalePrice, saleDeadline, totalSupply);
+      await ticketContract.connect(minterRelayer).mintTicket(buyer1.address, eventId, metadataURI);
+    });
+
+    it("rejects createListing on a ticket that is already checked in", async function () {
+      await ticketContract.connect(minterRelayer).markUsed(1);
+      await expect(ticketContract.connect(buyer1).createListing(1, ethers.parseEther("0.04")))
+        .to.be.revertedWith("Ticket already used");
+      expect((await ticketContract.resaleListings(1)).isActive).to.be.false;
+    });
+
+    it("deactivates an active listing when the ticket is checked in", async function () {
+      await ticketContract.connect(buyer1).createListing(1, ethers.parseEther("0.04"));
+      await ticketContract.connect(minterRelayer).markUsed(1);
+      expect((await ticketContract.resaleListings(1)).isActive).to.be.false;
+      await expect(ticketContract.connect(buyer2).buyResoldTicket(1, { value: ethers.parseEther("0.04") }))
+        .to.be.revertedWith("Listing not active");
+    });
+
+    it("lets the seller cancel a listing and emits ListingCancelled", async function () {
+      await ticketContract.connect(buyer1).createListing(1, ethers.parseEther("0.04"));
+      await expect(ticketContract.connect(buyer1).cancelListing(1))
+        .to.emit(ticketContract, "ListingCancelled")
+        .withArgs(1, buyer1.address);
+      expect((await ticketContract.resaleListings(1)).isActive).to.be.false;
+    });
+
+    it("rejects cancelListing from a non-seller", async function () {
+      await ticketContract.connect(buyer1).createListing(1, ethers.parseEther("0.04"));
+      await expect(ticketContract.connect(buyer2).cancelListing(1)).to.be.revertedWith("Not listing seller");
+      expect((await ticketContract.resaleListings(1)).isActive).to.be.true;
+    });
+
+    it("rejects cancelListing with no active listing, and a second cancel", async function () {
+      await expect(ticketContract.connect(buyer1).cancelListing(1)).to.be.revertedWith("No active listing");
+      await ticketContract.connect(buyer1).createListing(1, ethers.parseEther("0.04"));
+      await ticketContract.connect(buyer1).cancelListing(1);
+      await expect(ticketContract.connect(buyer1).cancelListing(1)).to.be.revertedWith("No active listing");
+    });
+
+    it("rejects buying a cancelled listing", async function () {
+      await ticketContract.connect(buyer1).createListing(1, ethers.parseEther("0.04"));
+      await ticketContract.connect(buyer1).cancelListing(1);
+      await expect(ticketContract.connect(buyer2).buyResoldTicket(1, { value: ethers.parseEther("0.04") }))
+        .to.be.revertedWith("Listing not active");
+    });
+  });
+
+  describe("Time limits (sale deadline)", function () {
+    it("rejects creating an event whose deadline is not in the future", async function () {
+      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
+      await expect(ticketContract.connect(organizer).createEvent(eventId, maxResalePrice, now - 1, totalSupply))
+        .to.be.revertedWith("Deadline must be in the future");
+    });
+
+    describe("after the sale deadline", function () {
+      beforeEach(async function () {
+        await ticketContract.connect(organizer).createEvent(eventId, maxResalePrice, saleDeadline, totalSupply);
+        await ticketContract.connect(minterRelayer).mintTicket(buyer1.address, eventId, metadataURI);
+        await ticketContract.connect(minterRelayer).mintTicket(buyer1.address, eventId, metadataURI);
+        await ticketContract.connect(buyer1).createListing(2, ethers.parseEther("0.04"));
+        await time.increaseTo(saleDeadline + 1);
+      });
+
+      it("rejects minting", async function () {
+        await expect(ticketContract.connect(minterRelayer).mintTicket(buyer2.address, eventId, metadataURI))
+          .to.be.revertedWith("Ticket sale deadline passed");
+      });
+
+      it("rejects createListing", async function () {
+        await expect(ticketContract.connect(buyer1).createListing(1, ethers.parseEther("0.04")))
+          .to.be.revertedWith("Event sale deadline passed");
+      });
+
+      it("rejects buying a listing created before the deadline", async function () {
+        await expect(ticketContract.connect(buyer2).buyResoldTicket(2, { value: ethers.parseEther("0.04") }))
+          .to.be.revertedWith("Event sale deadline passed");
+      });
+
+      it("still allows cancelling a listing and checking in", async function () {
+        await ticketContract.connect(buyer1).cancelListing(2);
+        await expect(ticketContract.connect(minterRelayer).markUsed(1)).to.emit(ticketContract, "TicketUsed");
+      });
     });
   });
 });
