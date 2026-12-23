@@ -80,4 +80,15 @@ describe('errorHandler', () => {
     errorHandler({} as AppError, req, res, next);
     expect(json).toHaveBeenCalledWith({ success: false, error: 'Internal Server Error' });
   });
+
+  it('returns 400 with friendly message on Multer LIMIT_FILE_SIZE error', () => {
+    const { res, status, json } = mockRes();
+    const err = Object.assign(new Error('File too large'), {
+      name: 'MulterError',
+      code: 'LIMIT_FILE_SIZE',
+    });
+    errorHandler(err as AppError, req, res, next);
+    expect(status).toHaveBeenCalledWith(400);
+    expect(json).toHaveBeenCalledWith({ success: false, error: 'Poster must be 5 MB or smaller' });
+  });
 });

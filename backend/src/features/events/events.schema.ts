@@ -37,6 +37,14 @@ export const createEventBodySchema = z
   .refine((data) => data.saleDeadline <= data.eventDate, {
     message: 'Sale deadline cannot be after event date',
     path: ['saleDeadline'],
+  })
+  .refine((data) => data.eventDate.getTime() > Date.now(), {
+    message: 'Event date must be in the future',
+    path: ['eventDate'],
+  })
+  .refine((data) => data.saleDeadline.getTime() > Date.now(), {
+    message: 'Sale deadline must be in the future',
+    path: ['saleDeadline'],
   });
 
 export const getEventsQuerySchema = z.object({
