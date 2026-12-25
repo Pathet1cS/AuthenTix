@@ -172,6 +172,46 @@ describe('Events API Endpoints (/api/events)', () => {
       expect(res.body.data.posterCID).toBe('QmMockPosterCID');
       expect(res.body.data.metadataCID).toBe('QmMockMetadataCID');
     });
+
+    it('returns 400 Bad Request when eventDate/saleDeadline is in the past and does not save a draft', async () => {
+      const res = await request(app)
+        .post('/api/events')
+        .set('Authorization', `Bearer ${organizerToken}`)
+        .send({
+          name: 'Past Event',
+          description: 'Event date is in the past and must be rejected.',
+          location: 'Jakarta',
+          eventDate: new Date(Date.now() - 86400000).toISOString(),
+          saleDeadline: new Date(Date.now() - 172800000).toISOString(),
+          ticketPrice: 0.05,
+          maxResalePrice: 0.1,
+          totalCapacity: 100,
+          posterCID: 'QmPosterCID123',
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+      expect(await Event.countDocuments({})).toBe(0);
+    });
+
+    it('returns 400 Bad Request when uploaded poster exceeds 5 MB', async () => {
+      const oversized = Buffer.alloc(5 * 1024 * 1024 + 1, 0x41);
+      const res = await request(app)
+        .post('/api/events')
+        .set('Authorization', `Bearer ${organizerToken}`)
+        .field('name', 'Oversized Poster Event')
+        .field('description', 'Testing rejection of poster larger than 5 MB.')
+        .field('location', 'Jakarta')
+        .field('eventDate', new Date(Date.now() + 86400000).toISOString())
+        .field('saleDeadline', new Date(Date.now() + 43200000).toISOString())
+        .field('ticketPrice', '0.05')
+        .field('maxResalePrice', '0.1')
+        .field('totalCapacity', '100')
+        .attach('poster', oversized, { filename: 'big.png', contentType: 'image/png' });
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ success: false, error: 'Poster must be 5 MB or smaller' });
+    });
   });
 
   describe('GET /api/events', () => {

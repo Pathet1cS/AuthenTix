@@ -74,6 +74,28 @@ describe('events.schema', () => {
       const result = createEventBodySchema.safeParse(invalid);
       expect(result.success).toBe(false);
     });
+
+    it('fails when eventDate or saleDeadline is in the past', () => {
+      const pastEvent = {
+        name: 'Past Event 2020',
+        description: 'An event whose date has already passed.',
+        location: 'Jakarta',
+        eventDate: new Date(Date.now() - 86400000).toISOString(),
+        saleDeadline: new Date(Date.now() - 172800000).toISOString(),
+        ticketPrice: 0.05,
+        maxResalePrice: 0.1,
+        totalCapacity: 100,
+        posterCID: 'QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco',
+      };
+      expect(createEventBodySchema.safeParse(pastEvent).success).toBe(false);
+
+      const pastDeadline = {
+        ...pastEvent,
+        eventDate: new Date(Date.now() + 86400000).toISOString(),
+        saleDeadline: new Date(Date.now() - 3600000).toISOString(),
+      };
+      expect(createEventBodySchema.safeParse(pastDeadline).success).toBe(false);
+    });
   });
 
   describe('getEventsQuerySchema', () => {
